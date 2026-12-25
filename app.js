@@ -9,7 +9,11 @@
   const UNLOCK_KEY = 'op_desbloqueado_v1';
   const PIN_SALT = 'op-coleccion-pin-v1';
   const SHARE_VERSION = 2;
-  const EXTRA_ID = 'W';
+  const EXTRA_ID = 0; // Tomo 00 · Wanted!
+  const REPO = 'Ozymandias447/one-piece-coleccion';
+  const COLLECTION_FILE = 'collection.json';
+  const TOKEN_KEY = 'op_github_token_v1';
+  const SYNC_KEY = 'op_synced_v1';
 
   const SAGA_COLORS = [
     [21, 'East Blue', '#4f83a3'],
@@ -55,7 +59,7 @@
     jpDate: rawExtra.jpDate || '1998-11-04',
     cover: rawExtra.cover || 'covers/wanted.webp',
   };
-  const allItems = [...volumes, wanted];
+  const allItems = [wanted, ...volumes];
   const CATALOG_SIZE = allItems.length;
   const byId = (id) => allItems.find((v) => String(v.n) === String(id));
 
@@ -76,44 +80,210 @@
   let localState = emptyState();
   let sharedState = null;
   let storageOk = true;
+  let localUpdated = '';
+  let publishedState = null;
+  let publishedUpdated = '';
+  let collectionSha = null;
+  let syncTimer = null;
+  let syncInFlight = false;
+  let pendingPublish = false;
+  const getToken = () => (readStore(TOKEN_KEY) || '').trim();
 
   function getState() { return sharedState || localState; }
   const isReadOnly = () => sharedState !== null;
   const esMax = () => ES_MAX[getState().edition] || ES_MAX.ivrea;
 
-  const validKey = (x) => x === EXTRA_ID || (Number.isInteger(Number(x)) && Number(x) >= 1 && Number(x) <= TOTAL);
-  const normalizeKey = (x) => x === EXTRA_ID ? EXTRA_ID : Number(x);
+  const validKey = (x) => x === 'W' || x === EXTRA_ID
+    || (Number.isInteger(Number(x)) && Number(x) >= 1 && Number(x) <= TOTAL);
+  const normalizeKey = (x) => (x === 'W' || x === EXTRA_ID || Number(x) === EXTRA_ID) ? EXTRA_ID : Number(x);
   const normalizeSet = (arr) => new Set((Array.isArray(arr) ? arr : []).filter(validKey).map(normalizeKey));
-  const sortKeys = (set) => [...set].sort((a, b) => a === EXTRA_ID ? 1 : b === EXTRA_ID ? -1 : a - b);
+  const sortKeys = (set) => [...set].sort((a, b) => a - b);
+
+  function parseCollectionData(parsed) {
+    if (!parsed || typeof parsed !== 'object' || (!Array.isArray(parsed.es) && !Array.isArray(parsed.jp))) return null;
+    const state = emptyState();
+    state.es = normalizeSet(parsed.es);
+    state.jp = normalizeSet(parsed.jp);
+    if (typeof parsed.owner === 'string' && parsed.owner.trim()) state.owner = parsed.owner.trim().slice(0, 40);
+    if (parsed.edition === 'planeta' || parsed.edition === 'ivrea') state.edition = parsed.edition;
+    return { ...state, updated: typeof parsed.updated === 'string' ? parsed.updated : '' };
+  }
+
+  async function loadPublished() {
+    try {
+      const res = await fetch(`${COLLECTION_FILE}?t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const parsed = parseCollectionData(await res.json());
+      if (!parsed) return;
+      publishedState = parsed;
+      publishedUpdated = parsed.updated;
+    } catch (err) {
+      console.warn('No se pudo leer la colección publicada:', err);
+    }
+  }
+
+  function adoptPublished() {
+    if (!publishedState) return;
+    localState = { es: new Set(publishedState.es), jp: new Set(publishedState.jp), owner: publishedState.owner, edition: publishedState.edition };
+    localUpdated = publishedUpdated || new Date().toISOString();
+    writeStore(SYNC_KEY, publishedUpdated);
+    saveLocal(false);
+  }
 
   function loadLocal() {
+    let parsed = null;
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') return;
-      localState.es = normalizeSet(parsed.es);
-      localState.jp = normalizeSet(parsed.jp);
-      if (typeof parsed.owner === 'string' && parsed.owner.trim()) localState.owner = parsed.owner.trim().slice(0, 40);
-      if (parsed.edition === 'planeta' || parsed.edition === 'ivrea') localState.edition = parsed.edition;
+      if (raw) parsed = JSON.parse(raw);
     } catch (err) {
       storageOk = false;
       console.warn('No se pudo leer la colección guardada:', err);
     }
+    const stamp = parsed && typeof parsed.updated === 'string' ? parsed.updated : '';
+    // Si no hay datos locales, son viejos sin fecha o la web tiene una versión más nueva, manda collection.json
+    if (publishedState && (!parsed || !stamp || (publishedUpdated && publishedUpdated > stamp))) {
+      adoptPublished();
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object') return;
+    localState.es = normalizeSet(parsed.es);
+    localState.jp = normalizeSet(parsed.jp);
+    if (typeof parsed.owner === 'string' && parsed.owner.trim()) localState.owner = parsed.owner.trim().slice(0, 40);
+    if (parsed.edition === 'planeta' || parsed.edition === 'ivrea') localState.edition = parsed.edition;
+    localUpdated = stamp;
   }
 
-  function saveLocal() {
+  function buildCollectionPayload() {
+    return {
+      app: 'one-piece-coleccion',
+      version: 2,
+      updated: localUpdated || new Date().toISOString(),
+      owner: localState.owner,
+      edition: localState.edition,
+      es: sortKeys(localState.es),
+      jp: sortKeys(localState.jp),
+    };
+  }
+
+  function hasUnpublishedChanges() {
+    return !!publishedUpdated && (!localUpdated || localUpdated > publishedUpdated);
+  }
+
+  function saveLocal(touch = true) {
+    if (touch) localUpdated = new Date().toISOString();
     if (!storageOk) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        es: sortKeys(localState.es),
-        jp: sortKeys(localState.jp),
-        owner: localState.owner,
-        edition: localState.edition,
+        ...buildCollectionPayload(),
+        updated: localUpdated || new Date().toISOString(),
       }));
     } catch (err) {
       storageOk = false;
       toast('No se pudo guardar en este navegador; hacé una copia JSON desde Ajustes.');
+    }
+    if (touch) schedulePublish();
+  }
+
+  function utf8ToBase64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin);
+  }
+
+  function schedulePublish() {
+    updateSyncBadge();
+    if (isReadOnly() || !getToken()) return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => publishCollection(), 900);
+  }
+
+  async function publishCollection(showToast = false) {
+    if (isReadOnly() || !getToken()) return false;
+    if (syncInFlight) { pendingPublish = true; return false; }
+    syncInFlight = true;
+    renderHeader();
+    const token = getToken();
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' };
+    const url = `https://api.github.com/repos/${REPO}/contents/${COLLECTION_FILE}`;
+    try {
+      let sha = collectionSha;
+      if (!sha) {
+        const cur = await fetch(url, { headers, cache: 'no-store' });
+        if (cur.ok) sha = (await cur.json()).sha;
+        else if (cur.status !== 404) throw new Error(`GitHub ${cur.status}`);
+      }
+      const payload = buildCollectionPayload();
+      const body = {
+        message: 'Actualizar colección desde la página',
+        content: utf8ToBase64(JSON.stringify(payload, null, 2) + '\n'),
+        ...(sha ? { sha } : {}),
+      };
+      const res = await fetch(url, {
+        method: 'PUT',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (res.status === 409) {
+        collectionSha = null;
+        syncInFlight = false;
+        return publishCollection(showToast);
+      }
+      if (!res.ok) {
+        let detail = '';
+        try { detail = (await res.json()).message || ''; } catch { /* ignore */ }
+        throw new Error(`GitHub ${res.status}: ${detail}`);
+      }
+      const saved = await res.json();
+      collectionSha = saved.content?.sha || null;
+      publishedState = { ...parseCollectionData(payload) };
+      publishedUpdated = payload.updated;
+      writeStore(SYNC_KEY, publishedUpdated);
+      syncInFlight = false;
+      renderHeader();
+      if ($('#shareDialog').open) {
+        $('#syncStateText').textContent = syncStatusText();
+        $('#tokenActions').hidden = isReadOnly() || !isUnlocked() || !getToken();
+      }
+      if (showToast) toast('Colección publicada · ahora todos ven tus cambios');
+      return true;
+    } catch (err) {
+      console.warn('No se pudo publicar la colección:', err);
+      toast('No se pudo publicar en la web · revisá el token en Ajustes');
+      syncInFlight = false;
+      renderHeader();
+      if ($('#shareDialog').open) $('#syncStateText').textContent = syncStatusText();
+      return false;
+    } finally {
+      syncInFlight = false;
+      if (pendingPublish) { pendingPublish = false; schedulePublish(); }
+    }
+  }
+
+  function updateSyncBadge() {
+    const el = $('#syncStatus');
+    if (!el) return;
+    if (sharedState) { el.hidden = true; return; }
+    el.hidden = false;
+    el.classList.remove('is-pending');
+    if (syncInFlight) {
+      el.textContent = 'Publicando cambios en la web…';
+    } else if (hasUnpublishedChanges()) {
+      el.classList.add('is-pending');
+      el.textContent = 'Tenés cambios sin publicar en la web · ';
+      if (getToken()) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Publicar ahora';
+        btn.addEventListener('click', () => { if (requireOwner('publish')) publishCollection(true); });
+        el.appendChild(btn);
+      } else {
+        el.appendChild(document.createTextNode('guardá un token de GitHub en Compartir / Ajustes'));
+      }
+    } else if (publishedState) {
+      el.textContent = '✓ Colección publicada en la web · visible para todos';
+    } else {
+      el.textContent = 'Colección guardada en este navegador';
     }
   }
 
@@ -271,9 +441,12 @@
 
       if (q) {
         if (isExtra) {
-          if (exactNum !== null) return false;
-          const hay = `${v.title} ${v.arc} wanted oda short stories colección relatos cortos historias cortas monsters one-shot`.toLowerCase();
-          if (!hay.includes(q)) return false;
+          if (exactNum !== null) {
+            if (exactNum !== EXTRA_ID) return false;
+          } else {
+            const hay = `00 tomo 00 ${v.title} ${v.arc} wanted oda short stories colección relatos cortos historias cortas monsters one-shot`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
         } else {
           const num = String(v.n);
           if (exactNum !== null) {
@@ -306,7 +479,7 @@
     if (filters.status === 'missing' && filters.lang === 'jp') parts.push('Tomos que te faltan en edición japonesa');
     if (filters.status === 'all' && filters.lang === 'es') parts.push(`Tomos publicados en español (${editionName}, hasta el nº ${limit})`);
     if (filters.status === 'all' && filters.lang === 'jp') parts.push('Todos los tomos publicados en Japón');
-    if (filters.status === 'all' && filters.lang === 'any') parts.push('Todos los tomos publicados hasta hoy + Wanted! (recopilatorio de relatos cortos)');
+    if (filters.status === 'all' && filters.lang === 'any') parts.push('Todos los tomos del 00 al 116 (incluye el tomo 00 · Wanted!, relatos cortos)');
     if (filters.showUnreleased && filters.lang === 'es') parts.push('Incluyendo tomos aún sin editar en español');
     return parts.join(' · ');
   }
@@ -362,7 +535,8 @@
     const bar = $('#progressBar');
     bar.setAttribute('aria-valuenow', String(owned));
     bar.setAttribute('aria-valuemax', String(CATALOG_SIZE));
-    $('#progressCaption').textContent = `${Math.round((owned / CATALOG_SIZE) * 100)}% de la colección · ${countEs} en español, ${countJp} en japonés (${jpOnly} solo en japonés) · ${missing} por conseguir (incluye Wanted!)`;
+    $('#progressCaption').textContent = `${Math.round((owned / CATALOG_SIZE) * 100)}% de la colección · ${countEs} en español, ${countJp} en japonés (${jpOnly} solo en japonés) · ${missing} por conseguir (del tomo 00 al ${TOTAL})`;
+    updateSyncBadge();
   }
 
   function renderCard(v) {
@@ -372,9 +546,9 @@
     const owned = hasEs || hasJp;
     const unpublished = !v.extra && v.n > esMax();
     const editable = canEdit();
-    const num = v.extra ? 'W' : String(v.n).padStart(2, '0');
-    const labelName = v.extra ? 'Wanted!' : `Tomo ${v.n}`;
-    const title = v.title || `Tomo ${v.n}`;
+    const num = String(v.n).padStart(2, '0');
+    const labelName = v.extra ? 'Tomo 00 (Wanted!)' : `Tomo ${v.n}`;
+    const title = v.extra ? `Tomo 00 · ${v.title}` : (v.title || `Tomo ${v.n}`);
     const color = sagaColor(v.arc);
 
     const card = document.createElement('article');
@@ -383,7 +557,7 @@
     card.innerHTML = `
       <div class="vol-cover has-cover">
         <img class="vol-cover-img" src="${esc(v.cover)}" alt="Portada de ${esc(labelName)}" loading="lazy" decoding="async">
-        <span class="vol-index">${v.extra ? 'EXTRA' : 'VOL.'}</span>
+        <span class="vol-index">VOL.</span>
         <span class="vol-num">${num}</span>
         <span class="vol-arc" title="${esc(v.arc)}">${esc(v.arc)}</span>
         <span class="vol-check" aria-hidden="true">✓</span>
@@ -414,7 +588,7 @@
     const grid = $('#grid');
     grid.replaceChildren(...list.map(renderCard));
     $('#catalogTitle').textContent = list.length === CATALOG_SIZE
-      ? `Los ${TOTAL} tomos + Wanted!`
+      ? `Los ${CATALOG_SIZE} tomos · del 00 al ${TOTAL}`
       : `${list.length} ${list.length === 1 ? 'tomo' : 'tomos'}`;
     $('#catalogCount').textContent = `${list.length} de ${CATALOG_SIZE} mostrados`;
     $('#emptyState').hidden = list.length > 0;
@@ -490,7 +664,7 @@
         <span class="store-arrow">Buscar «${esc(query)}» ↗</span>
       </a>`).join('');
     const editionName = state.edition === 'ivrea' ? 'Ivrea' : 'Planeta Cómic';
-    $('#storesNote').textContent = `Referencia (dic. 2026): 116 tomos en Japón + Wanted! (Eiichiro Oda's Short Stories Collection) · ${ES_MAX[state.edition]} publicados en español por ${editionName} · ${ES_MAX.ivrea} por Ivrea en Perú/Argentina/Chile · 113 por Planeta Cómic en España. Cada tarjeta del catálogo tiene su propio botón «¿Dónde comprar?» con enlaces directos al tomo exacto.`;
+    $('#storesNote').textContent = `Referencia (dic. 2026): tomo 00 (Wanted! · Eiichiro Oda's Short Stories Collection) + 116 tomos en Japón · ${ES_MAX[state.edition]} publicados en español por ${editionName} · ${ES_MAX.ivrea} por Ivrea en Perú/Argentina/Chile · 113 por Planeta Cómic en España. Cada tarjeta del catálogo tiene su propio botón «¿Dónde comprar?» con enlaces directos al tomo exacto.`;
   }
 
   /* ---------- Modal de compra por tomo ---------- */
@@ -507,7 +681,7 @@
 
     $('#buyDialogArc').textContent = v.arc;
     $('#buyDialogTitle').textContent = v.extra
-      ? 'Wanted! · Eiichiro Oda\'s Short Stories Collection'
+      ? 'Tomo 00 · Wanted! · Eiichiro Oda\'s Short Stories Collection'
       : `Tomo ${v.n} · ${v.title || 'One Piece'}`;
     const statusBits = [];
     statusBits.push(hasEs ? '✓ Tenés en español' : 'Falta en español');
@@ -536,27 +710,42 @@
   /* ---------- Ajustes / compartir ---------- */
   function openShareDialog() {
     const state = getState();
+    const locked = isReadOnly() || !isUnlocked();
     $('#ownerInput').value = sharedState ? '' : state.owner;
     $('#ownerInput').placeholder = state.owner;
-    $('#ownerInput').disabled = isReadOnly() || !isUnlocked();
+    $('#ownerInput').disabled = locked;
     $('#editionSelect').value = state.edition;
-    $('#editionSelect').disabled = isReadOnly() || !isUnlocked();
+    $('#editionSelect').disabled = locked;
     $('#ownerPinInput').value = '';
-    $('#ownerPinInput').disabled = isReadOnly() || !isUnlocked();
-    $('#savePin').disabled = isReadOnly() || !isUnlocked();
+    $('#ownerPinInput').disabled = locked;
+    $('#savePin').disabled = locked;
     $('#pinActions').hidden = isReadOnly() || !hasPin();
-    $('#shareLink').value = buildShareUrl();
+    $('#githubTokenInput').value = '';
+    $('#githubTokenInput').disabled = locked;
+    $('#tokenForm button[type="submit"]').disabled = locked;
+    $('#tokenActions').hidden = locked || !getToken();
+    $('#publishNowSettings').disabled = !getToken();
+    $('#shareLink').value = location.href.split('#')[0];
+    $('#snapshotLink').value = buildShareUrl();
+    $('#syncStateText').textContent = syncStatusText();
     $('#shareDialog').showModal();
+  }
+
+  function syncStatusText() {
+    if (isReadOnly()) return 'Estás viendo una colección compartida en solo lectura.';
+    if (!publishedState) return 'No se pudo leer collection.json; tus cambios quedan solo en este navegador.';
+    if (syncInFlight) return 'Publicando cambios en GitHub…';
+    if (hasUnpublishedChanges()) {
+      return getToken()
+        ? 'Tenés cambios sin publicar. Tocá «Publicar cambios ahora» o esperá un instante para que se suban automáticamente.'
+        : 'Tenés cambios sin publicar: hasta que guardes un token de GitHub, solo se ven en este navegador.';
+    }
+    return `✓ Colección publicada en ${COLLECTION_FILE} (visible para todos). Última actualización: ${publishedUpdated.replace('T', ' ').slice(0, 16).replace(/\.\d+Z?/, '')} UTC.`;
   }
 
   function exportJson() {
     const state = getState();
-    const blob = new Blob([JSON.stringify({
-      app: 'one-piece-coleccion', version: 2, updated: new Date().toISOString(),
-      owner: state.owner, edition: state.edition,
-      es: sortKeys(state.es),
-      jp: sortKeys(state.jp),
-    }, null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(buildCollectionPayload(), null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -727,12 +916,44 @@
       toast('Edición actualizada');
     });
 
-    $('#copyShareLink').addEventListener('click', () => copyText($('#shareLink').value, 'Enlace copiado · mandáselo a tus amigos'));
+    $('#copyShareLink').addEventListener('click', () => copyText($('#shareLink').value, 'Enlace copiado · siempre muestra tu colección publicada'));
+    $('#copySnapshotLink').addEventListener('click', () => copyText($('#snapshotLink').value, 'Enlace con copia fija copiado'));
+
+    $('#tokenForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!requireOwner('saveToken')) return;
+      const token = $('#githubTokenInput').value.trim();
+      if (!token) { toast('Pegá tu token de GitHub'); return; }
+      writeStore(TOKEN_KEY, token);
+      $('#githubTokenInput').value = '';
+      renderAll();
+      $('#syncStateText').textContent = syncStatusText();
+      $('#tokenActions').hidden = isReadOnly() || !isUnlocked();
+      $('#publishNowSettings').disabled = false;
+      toast('Token guardado · publicando tu colección…');
+      await publishCollection(true);
+    });
+
+    $('#publishNowSettings').addEventListener('click', () => {
+      if (!requireOwner('publish')) return;
+      publishCollection(true);
+    });
+
+    $('#removeToken').addEventListener('click', () => {
+      if (!requireOwner('removeToken')) return;
+      if (!confirm('¿Quitar el token de GitHub? La colección publicada se queda como está, pero los cambios nuevos solo se guardarán en este navegador.')) return;
+      removeStore(TOKEN_KEY);
+      renderAll();
+      $('#tokenActions').hidden = isReadOnly() || !isUnlocked() || !getToken();
+      $('#publishNowSettings').disabled = true;
+      $('#syncStateText').textContent = syncStatusText();
+      toast('Token quitado');
+    });
     $('#copySearchTerm').addEventListener('click', () => {
       if (!activeBuyVolume) return;
       const editionName = getState().edition === 'ivrea' ? 'Ivrea' : 'Planeta Cómic';
       const term = activeBuyVolume.extra
-        ? 'Wanted! Eiichiro Oda Short Stories Collection español Ivrea'
+        ? 'One Piece tomo 00 Wanted Eiichiro Oda Short Stories Collection español Ivrea'
         : `One Piece tomo ${activeBuyVolume.n} español ${editionName}`;
       copyText(term, 'Texto copiado');
     });
@@ -841,8 +1062,12 @@
     renderStores();
   }
 
-  initTheme();
-  loadLocal();
-  bindEvents();
-  syncSharedFromHash();
+  async function boot() {
+    initTheme();
+    bindEvents();
+    await loadPublished();
+    loadLocal();
+    syncSharedFromHash();
+  }
+  boot();
 })();

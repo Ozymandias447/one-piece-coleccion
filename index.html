@@ -52,8 +52,9 @@
     <div class="hero-inner">
       <p class="eyebrow">Grand Line · Edición <span id="editionLabel">Ivrea</span></p>
       <p class="edit-status" id="editStatus"></p>
+      <p class="sync-status" id="syncStatus" hidden></p>
       <h1 id="heroTitle">Colección de <span id="ownerNameDisplay">Luffy</span></h1>
-      <p class="hero-sub">Todos los tomos publicados + Wanted! (Eiichiro Oda's Short Stories Collection): marcá los que tenés en español o japonés y dejá claro cuáles te faltan para regalos.</p>
+      <p class="hero-sub">Del tomo 00 (Wanted! · Eiichiro Oda's Short Stories Collection) al 116: marcá los que tenés en español o japonés y dejá claro cuáles te faltan para regalos.</p>
 
       <div class="stats" role="group" aria-label="Resumen de la colección">
         <div class="stat">
@@ -118,8 +119,8 @@
         <label class="sort-label">
           <span>Orden</span>
           <select id="sortSelect" aria-label="Orden de los tomos">
-            <option value="asc">1 → 116 + Wanted!</option>
-            <option value="desc">116 → 1 + Wanted!</option>
+            <option value="asc">00 → 116</option>
+            <option value="desc">116 → 00</option>
           </select>
         </label>
       </div>
@@ -130,7 +131,7 @@
   <main>
     <section id="catalog" class="catalog" aria-label="Catálogo de tomos">
       <div class="catalog-head">
-        <h2 id="catalogTitle">Los 116 tomos + Wanted!</h2>
+        <h2 id="catalogTitle">Los 117 tomos · del 00 al 116</h2>
         <span class="catalog-count" id="catalogCount"></span>
       </div>
       <div class="grid" id="grid"></div>
@@ -199,12 +200,36 @@
     </div>
 
     <div class="settings-block">
-      <label for="shareLink">Enlace para compartir tu colección</label>
+      <label for="shareLink">Enlace para compartir tu colección (siempre actualizada)</label>
       <div class="share-row">
         <input type="text" id="shareLink" readonly aria-label="Enlace para compartir">
         <button type="button" id="copyShareLink" class="btn btn-primary">Copiar</button>
       </div>
-      <p class="field-help">El estado de tu colección va dentro del enlace, así que tus amigos ven exactamente qué te falta sin necesidad de servidor. Si luego actualizás tomos, generá y mandá el enlace nuevo.</p>
+      <p class="field-help">Cualquier persona que abra este enlace ve los tomos publicados en <code>collection.json</code>, incluso desde otro navegador. Cuando marques tomos nuevos y los publiques, todos los ven sin mandar otro enlace.</p>
+    </div>
+
+    <div class="settings-block">
+      <label for="githubTokenInput">Publicar tus cambios en la web (solo vos)</label>
+      <p class="field-help">Para que tus cambios desde la página se guarden en <code>collection.json</code> del repo y se vean en todos los navegadores, creá un <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">token de GitHub ↗</a> solo para <strong>Ozymandias447/one-piece-coleccion</strong> con permiso <strong>Contents: Read and write</strong> y pegalo acá. Queda guardado únicamente en este navegador: nunca viaja en el enlace ni en la copia JSON.</p>
+      <form id="tokenForm" class="share-row">
+        <input type="text" autocomplete="username" hidden aria-hidden="true" tabindex="-1">
+        <input type="password" id="githubTokenInput" autocomplete="off" maxlength="200" placeholder="Pegá tu token (ghp_… o github_pat_…)">
+        <button type="submit" class="btn btn-secondary">Guardar token</button>
+      </form>
+      <div class="settings-actions" id="tokenActions" hidden>
+        <button type="button" id="publishNowSettings" class="btn btn-primary">Publicar cambios ahora</button>
+        <button type="button" id="removeToken" class="btn btn-danger-ghost">Quitar token</button>
+      </div>
+      <p class="field-help" id="syncStateText"></p>
+    </div>
+
+    <div class="settings-block">
+      <label for="snapshotLink">Copia fija de este momento (opcional)</label>
+      <div class="share-row">
+        <input type="text" id="snapshotLink" readonly aria-label="Enlace con copia fija">
+        <button type="button" id="copySnapshotLink" class="btn btn-secondary">Copiar</button>
+      </div>
+      <p class="field-help">Si querés mandar una foto exacta de tu colección en este instante (aunque después cambies tomos), usá este enlace con estado fijo.</p>
     </div>
 
     <div class="settings-block">

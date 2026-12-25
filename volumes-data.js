@@ -1,5 +1,5 @@
 window.ONE_PIECE_EXTRA = {
-  id: "W", title: "Wanted! · Eiichiro Oda's Short Stories Collection", arc: "Wanted! · Relatos cortos", jpDate: "1998-11-04", cover: "covers/wanted.webp"
+  id: 0, title: "Wanted! · Eiichiro Oda's Short Stories Collection", arc: "Wanted! · Relatos cortos", jpDate: "1998-11-04", cover: "covers/wanted.webp"
 };
 
 window.ONE_PIECE_VOLUMES = [
