@@ -209,10 +209,11 @@
 
     <div class="settings-block">
       <label for="ownerPinInput">PIN de dueño (opcional)</label>
-      <div class="share-row">
+      <form id="pinSaveForm" class="share-row">
+        <input type="text" autocomplete="username" hidden aria-hidden="true" tabindex="-1">
         <input type="password" id="ownerPinInput" inputmode="numeric" autocomplete="new-password" maxlength="12" placeholder="Elegí un PIN de 4 a 12 caracteres">
         <button type="button" id="savePin" class="btn btn-secondary">Guardar PIN</button>
-      </div>
+      </form>
       <p class="field-help" id="pinHelp">Solo vos podés actualizar la colección desde tu navegador. El enlace que compartís nunca incluye el PIN: tus amigos ven qué te falta en solo lectura y no pueden cambiar nada. Con PIN, además, nadie que use tu equipo puede marcar tomos sin desbloquearlo.</p>
       <div class="settings-actions" id="pinActions" hidden>
         <button type="button" id="lockNow" class="btn btn-secondary">Bloquear edición ahora</button>
@@ -238,6 +239,7 @@
     </div>
     <p class="modal-meta">La edición de esta colección está protegida. Ingresá el PIN para marcar o desmarcar tomos.</p>
     <form id="pinForm">
+      <input type="text" autocomplete="username" hidden aria-hidden="true" tabindex="-1">
       <input type="password" id="pinUnlockInput" class="pin-input" inputmode="numeric" autocomplete="current-password" maxlength="12" placeholder="Tu PIN" aria-label="PIN de dueño">
       <p class="field-help pin-error" id="pinError" role="alert"></p>
       <div class="modal-foot">
