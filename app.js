@@ -8,7 +8,8 @@
   const PIN_KEY = 'op_pin_v1';
   const UNLOCK_KEY = 'op_desbloqueado_v1';
   const PIN_SALT = 'op-coleccion-pin-v1';
-  const SHARE_VERSION = 1;
+  const SHARE_VERSION = 2;
+  const EXTRA_ID = 'W';
 
   const SAGA_COLORS = [
     [21, 'East Blue', '#4f83a3'],
@@ -45,6 +46,19 @@
     };
   });
 
+  const rawExtra = window.ONE_PIECE_EXTRA || {};
+  const wanted = {
+    n: EXTRA_ID,
+    extra: true,
+    title: rawExtra.title || "Wanted! · Eiichiro Oda's Short Stories Collection",
+    arc: rawExtra.arc || 'Wanted! · Relatos cortos',
+    jpDate: rawExtra.jpDate || '1998-11-04',
+    cover: rawExtra.cover || 'covers/wanted.webp',
+  };
+  const allItems = [...volumes, wanted];
+  const CATALOG_SIZE = allItems.length;
+  const byId = (id) => allItems.find((v) => String(v.n) === String(id));
+
   function sagaColor(arc) {
     const text = String(arc || '').toLowerCase();
     const match = SAGA_COLORS.find(([, name]) => text.includes(name.toLowerCase()));
@@ -67,14 +81,19 @@
   const isReadOnly = () => sharedState !== null;
   const esMax = () => ES_MAX[getState().edition] || ES_MAX.ivrea;
 
+  const validKey = (x) => x === EXTRA_ID || (Number.isInteger(Number(x)) && Number(x) >= 1 && Number(x) <= TOTAL);
+  const normalizeKey = (x) => x === EXTRA_ID ? EXTRA_ID : Number(x);
+  const normalizeSet = (arr) => new Set((Array.isArray(arr) ? arr : []).filter(validKey).map(normalizeKey));
+  const sortKeys = (set) => [...set].sort((a, b) => a === EXTRA_ID ? 1 : b === EXTRA_ID ? -1 : a - b);
+
   function loadLocal() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return;
-      localState.es = new Set((Array.isArray(parsed.es) ? parsed.es : []).map(Number).filter((n) => n >= 1 && n <= TOTAL));
-      localState.jp = new Set((Array.isArray(parsed.jp) ? parsed.jp : []).map(Number).filter((n) => n >= 1 && n <= TOTAL));
+      localState.es = normalizeSet(parsed.es);
+      localState.jp = normalizeSet(parsed.jp);
       if (typeof parsed.owner === 'string' && parsed.owner.trim()) localState.owner = parsed.owner.trim().slice(0, 40);
       if (parsed.edition === 'planeta' || parsed.edition === 'ivrea') localState.edition = parsed.edition;
     } catch (err) {
@@ -87,8 +106,8 @@
     if (!storageOk) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
-        es: [...localState.es].sort((a, b) => a - b),
-        jp: [...localState.jp].sort((a, b) => a - b),
+        es: sortKeys(localState.es),
+        jp: sortKeys(localState.jp),
         owner: localState.owner,
         edition: localState.edition,
       }));
@@ -113,7 +132,8 @@
 
   function encodeState(state) {
     const nameBytes = new TextEncoder().encode(state.owner.slice(0, 40));
-    const bitBytes = Math.ceil(TOTAL / 8);
+    const bits = TOTAL + 1; // 1..116 + Wanted!
+    const bitBytes = Math.ceil(bits / 8);
     const out = new Uint8Array(3 + nameBytes.length + bitBytes * 2);
     out[0] = SHARE_VERSION;
     out[1] = state.edition === 'planeta' ? 1 : 0;
@@ -121,8 +141,8 @@
     out.set(nameBytes, 3);
     let offset = 3 + nameBytes.length;
     for (const set of [state.es, state.jp]) {
-      for (const n of set) {
-        const idx = n - 1;
+      for (const key of set) {
+        const idx = key === EXTRA_ID ? TOTAL : key - 1;
         out[offset + (idx >> 3)] |= 1 << (idx & 7);
       }
       offset += bitBytes;
@@ -132,9 +152,10 @@
 
   function decodeState(code) {
     const bytes = base64UrlToBytes(code);
-    if (bytes.length < 5 || bytes[0] !== SHARE_VERSION) return null;
+    if (bytes.length < 5 || (bytes[0] !== SHARE_VERSION && bytes[0] !== 1)) return null;
     const nameLen = bytes[2];
-    const bitBytes = Math.ceil(TOTAL / 8);
+    const bits = bytes[0] === 1 ? TOTAL : TOTAL + 1;
+    const bitBytes = Math.ceil(bits / 8);
     if (bytes.length !== 3 + nameLen + bitBytes * 2) return null;
     const owner = new TextDecoder().decode(bytes.subarray(3, 3 + nameLen)).slice(0, 40);
     const state = emptyState();
@@ -142,9 +163,10 @@
     state.edition = bytes[1] === 1 ? 'planeta' : 'ivrea';
     let offset = 3 + nameLen;
     for (const key of ['es', 'jp']) {
-      for (let n = 1; n <= TOTAL; n++) {
-        const idx = n - 1;
-        if (bytes[offset + (idx >> 3)] & (1 << (idx & 7))) state[key].add(n);
+      for (let idx = 0; idx < bits; idx++) {
+        if (bytes[offset + (idx >> 3)] & (1 << (idx & 7))) {
+          state[key].add(idx === TOTAL ? EXTRA_ID : idx + 1);
+        }
       }
       offset += bitBytes;
     }
@@ -219,16 +241,23 @@
   /* ---------- UI de filtros ---------- */
   const filters = { status: 'all', lang: 'any', q: '', showUnreleased: false, sort: 'asc' };
 
+  function numericQuery(q) {
+    const m = q.trim().match(/^(?:tomo|vol\.?|#|n[º°]?)?\s*(\d{1,3})\s*$/i);
+    return m ? Number(m[1]) : null;
+  }
+
   function visibleVolumes() {
     const state = getState();
     const limit = esMax();
     const q = filters.q.trim().toLowerCase();
-    let list = volumes.filter((v) => {
+    const exactNum = numericQuery(q);
+    let list = allItems.filter((v) => {
+      const isExtra = !!v.extra;
       const hasEs = state.es.has(v.n);
       const hasJp = state.jp.has(v.n);
       const ownsAny = hasEs || hasJp;
 
-      if (filters.lang === 'es' && !filters.showUnreleased && v.n > limit) return false;
+      if (!isExtra && filters.lang === 'es' && !filters.showUnreleased && v.n > limit) return false;
 
       if (filters.status === 'owned') {
         if (filters.lang === 'es' && !hasEs) return false;
@@ -241,13 +270,27 @@
       }
 
       if (q) {
-        const num = String(v.n);
-        const hay = `${num} tomo ${num} ${v.title} ${v.arc}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+        if (isExtra) {
+          if (exactNum !== null) return false;
+          const hay = `${v.title} ${v.arc} wanted oda short stories colección relatos cortos historias cortas monsters one-shot`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        } else {
+          const num = String(v.n);
+          if (exactNum !== null) {
+            if (v.n !== exactNum) return false;
+          } else {
+            const hay = `${num} tomo ${num} vol ${num} #${num} ${v.title} ${v.arc}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+        }
       }
       return true;
     });
-    if (filters.sort === 'desc') list = list.reverse();
+    if (filters.sort === 'desc') {
+      const numbered = list.filter((v) => !v.extra).reverse();
+      const extras = list.filter((v) => v.extra);
+      list = [...numbered, ...extras];
+    }
     return list;
   }
 
@@ -263,7 +306,7 @@
     if (filters.status === 'missing' && filters.lang === 'jp') parts.push('Tomos que te faltan en edición japonesa');
     if (filters.status === 'all' && filters.lang === 'es') parts.push(`Tomos publicados en español (${editionName}, hasta el nº ${limit})`);
     if (filters.status === 'all' && filters.lang === 'jp') parts.push('Todos los tomos publicados en Japón');
-    if (filters.status === 'all' && filters.lang === 'any') parts.push('Todos los tomos publicados hasta hoy');
+    if (filters.status === 'all' && filters.lang === 'any') parts.push('Todos los tomos publicados hasta hoy + Wanted! (recopilatorio de relatos cortos)');
     if (filters.showUnreleased && filters.lang === 'es') parts.push('Incluyendo tomos aún sin editar en español');
     return parts.join(' · ');
   }
@@ -303,23 +346,23 @@
 
     const countEs = state.es.size;
     const countJp = state.jp.size;
-    const jpOnly = volumes.filter((v) => !state.es.has(v.n) && state.jp.has(v.n)).length;
-    const owned = volumes.filter((v) => state.es.has(v.n) || state.jp.has(v.n)).length;
-    const missing = TOTAL - owned;
+    const jpOnly = allItems.filter((v) => !state.es.has(v.n) && state.jp.has(v.n)).length;
+    const owned = allItems.filter((v) => state.es.has(v.n) || state.jp.has(v.n)).length;
+    const missing = CATALOG_SIZE - owned;
 
     $('#statOwned').textContent = owned;
     $('#statMissing').textContent = missing;
     $('#statEs').textContent = countEs;
     $('#statJp').textContent = countJp;
 
-    const esPct = (countEs / TOTAL) * 100;
-    const jpOnlyPct = (jpOnly / TOTAL) * 100;
+    const esPct = (countEs / CATALOG_SIZE) * 100;
+    const jpOnlyPct = (jpOnly / CATALOG_SIZE) * 100;
     $('#progressEs').style.width = `${esPct}%`;
     $('#progressJp').style.width = `${jpOnlyPct}%`;
     const bar = $('#progressBar');
     bar.setAttribute('aria-valuenow', String(owned));
-    bar.setAttribute('aria-valuemax', String(TOTAL));
-    $('#progressCaption').textContent = `${Math.round((owned / TOTAL) * 100)}% de la colección · ${countEs} en español, ${countJp} en japonés (${jpOnly} solo en japonés) · ${missing} por conseguir`;
+    bar.setAttribute('aria-valuemax', String(CATALOG_SIZE));
+    $('#progressCaption').textContent = `${Math.round((owned / CATALOG_SIZE) * 100)}% de la colección · ${countEs} en español, ${countJp} en japonés (${jpOnly} solo en japonés) · ${missing} por conseguir (incluye Wanted!)`;
   }
 
   function renderCard(v) {
@@ -327,19 +370,20 @@
     const hasEs = state.es.has(v.n);
     const hasJp = state.jp.has(v.n);
     const owned = hasEs || hasJp;
-    const unpublished = v.n > esMax();
+    const unpublished = !v.extra && v.n > esMax();
     const editable = canEdit();
-    const num = String(v.n).padStart(2, '0');
+    const num = v.extra ? 'W' : String(v.n).padStart(2, '0');
+    const labelName = v.extra ? 'Wanted!' : `Tomo ${v.n}`;
     const title = v.title || `Tomo ${v.n}`;
     const color = sagaColor(v.arc);
 
     const card = document.createElement('article');
-    card.className = `vol-card${owned ? ' is-owned' : ''}`;
+    card.className = `vol-card${owned ? ' is-owned' : ''}${v.extra ? ' is-extra' : ''}`;
     card.style.setProperty('--saga', color);
     card.innerHTML = `
       <div class="vol-cover has-cover">
-        <img class="vol-cover-img" src="${esc(v.cover)}" alt="Portada del tomo ${v.n}" loading="lazy" decoding="async">
-        <span class="vol-index">VOL.</span>
+        <img class="vol-cover-img" src="${esc(v.cover)}" alt="Portada de ${esc(labelName)}" loading="lazy" decoding="async">
+        <span class="vol-index">${v.extra ? 'EXTRA' : 'VOL.'}</span>
         <span class="vol-num">${num}</span>
         <span class="vol-arc" title="${esc(v.arc)}">${esc(v.arc)}</span>
         <span class="vol-check" aria-hidden="true">✓</span>
@@ -347,10 +391,10 @@
       <div class="vol-body">
         <h3 class="vol-title" title="${esc(title)}">${esc(title)}</h3>
         <div class="vol-actions">
-          <button type="button" class="lang-btn" data-toggle="es" data-n="${v.n}" aria-pressed="${hasEs}" ${editable ? '' : 'aria-disabled="true"'} aria-label="${esc(`Tomo ${v.n} en español: ${hasEs ? 'lo tenés' : 'no lo tenés'}. Pulsá para cambiar.`)}">
+          <button type="button" class="lang-btn" data-toggle="es" data-n="${v.n}" aria-pressed="${hasEs}" ${editable ? '' : 'aria-disabled="true"'} aria-label="${esc(`${labelName} en español: ${hasEs ? 'lo tenés' : 'no lo tenés'}. Pulsá para cambiar.`)}">
             <span class="tick" aria-hidden="true">${hasEs ? '✓' : ''}</span><span class="lang-code">ES</span>
           </button>
-          <button type="button" class="lang-btn" data-toggle="jp" data-n="${v.n}" aria-pressed="${hasJp}" ${editable ? '' : 'aria-disabled="true"'} aria-label="${esc(`Tomo ${v.n} en japonés: ${hasJp ? 'lo tenés' : 'no lo tenés'}. Pulsá para cambiar.`)}">
+          <button type="button" class="lang-btn" data-toggle="jp" data-n="${v.n}" aria-pressed="${hasJp}" ${editable ? '' : 'aria-disabled="true"'} aria-label="${esc(`${labelName} en japonés: ${hasJp ? 'lo tenés' : 'no lo tenés'}. Pulsá para cambiar.`)}">
             <span class="tick" aria-hidden="true">${hasJp ? '✓' : ''}</span><span class="lang-code">JP</span>
           </button>
         </div>
@@ -369,8 +413,10 @@
     const list = visibleVolumes();
     const grid = $('#grid');
     grid.replaceChildren(...list.map(renderCard));
-    $('#catalogTitle').textContent = list.length === TOTAL ? `Los ${TOTAL} tomos` : `${list.length} tomos`;
-    $('#catalogCount').textContent = `${list.length} de ${TOTAL} mostrados`;
+    $('#catalogTitle').textContent = list.length === CATALOG_SIZE
+      ? `Los ${TOTAL} tomos + Wanted!`
+      : `${list.length} ${list.length === 1 ? 'tomo' : 'tomos'}`;
+    $('#catalogCount').textContent = `${list.length} de ${CATALOG_SIZE} mostrados`;
     $('#emptyState').hidden = list.length > 0;
     $('#filterHint').textContent = filterHintText();
   }
@@ -444,32 +490,34 @@
         <span class="store-arrow">Buscar «${esc(query)}» ↗</span>
       </a>`).join('');
     const editionName = state.edition === 'ivrea' ? 'Ivrea' : 'Planeta Cómic';
-    $('#storesNote').textContent = `Referencia (dic. 2026): 116 tomos en Japón · ${ES_MAX[state.edition]} publicados en español por ${editionName} · ${ES_MAX.ivrea} por Ivrea en Perú/Argentina/Chile · 113 por Planeta Cómic en España. Cada tarjeta del catálogo tiene su propio botón «¿Dónde comprar?» con enlaces directos al tomo exacto.`;
+    $('#storesNote').textContent = `Referencia (dic. 2026): 116 tomos en Japón + Wanted! (Eiichiro Oda's Short Stories Collection) · ${ES_MAX[state.edition]} publicados en español por ${editionName} · ${ES_MAX.ivrea} por Ivrea en Perú/Argentina/Chile · 113 por Planeta Cómic en España. Cada tarjeta del catálogo tiene su propio botón «¿Dónde comprar?» con enlaces directos al tomo exacto.`;
   }
 
   /* ---------- Modal de compra por tomo ---------- */
   let activeBuyVolume = null;
 
-  function openBuyDialog(n) {
-    const v = volumes[n - 1];
+  function openBuyDialog(key) {
+    const v = byId(key);
     if (!v) return;
     activeBuyVolume = v;
     const state = getState();
     const limit = esMax();
-    const hasEs = state.es.has(n);
-    const hasJp = state.jp.has(n);
+    const hasEs = state.es.has(v.n);
+    const hasJp = state.jp.has(v.n);
 
     $('#buyDialogArc').textContent = v.arc;
-    $('#buyDialogTitle').textContent = `Tomo ${n} · ${v.title || 'One Piece'}`;
+    $('#buyDialogTitle').textContent = v.extra
+      ? 'Wanted! · Eiichiro Oda\'s Short Stories Collection'
+      : `Tomo ${v.n} · ${v.title || 'One Piece'}`;
     const statusBits = [];
     statusBits.push(hasEs ? '✓ Tenés en español' : 'Falta en español');
     statusBits.push(hasJp ? '✓ Tenés en japonés' : 'Falta en japonés');
-    if (n > limit) statusBits.push(`Aún no publicado en español (${state.edition === 'ivrea' ? 'Ivrea' : 'Planeta'})`);
+    if (!v.extra && v.n > limit) statusBits.push(`Aún no publicado en español (${state.edition === 'ivrea' ? 'Ivrea' : 'Planeta'})`);
     if (v.jpDate) statusBits.push(`Japón: ${v.jpDate}`);
     $('#buyDialogMeta').textContent = statusBits.join(' · ');
 
-    const qEs = `One Piece ${n}`;
-    const qJp = `ONE PIECE ${n}`;
+    const qEs = v.extra ? 'Wanted Eiichiro Oda Short Stories Collection Ivrea' : `One Piece ${v.n}`;
+    const qJp = v.extra ? 'WANTED 尾田栄一郎短編集' : `ONE PIECE ${v.n}`;
     const esStores = storeDefinitions().filter((s) => s.tag !== 'Japonés');
     const jpStores = storeDefinitions().filter((s) => s.tag === 'Japonés');
     const linkRow = (s, q) => `
@@ -504,10 +552,10 @@
   function exportJson() {
     const state = getState();
     const blob = new Blob([JSON.stringify({
-      app: 'one-piece-coleccion', version: 1, updated: new Date().toISOString(),
+      app: 'one-piece-coleccion', version: 2, updated: new Date().toISOString(),
       owner: state.owner, edition: state.edition,
-      es: [...state.es].sort((a, b) => a - b),
-      jp: [...state.jp].sort((a, b) => a - b),
+      es: sortKeys(state.es),
+      jp: sortKeys(state.jp),
     }, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -525,8 +573,8 @@
         const data = JSON.parse(String(reader.result));
         if (!data || (!Array.isArray(data.es) && !Array.isArray(data.jp))) throw new Error('Formato no reconocido');
         const next = emptyState();
-        next.es = new Set((data.es || []).map(Number).filter((n) => n >= 1 && n <= TOTAL));
-        next.jp = new Set((data.jp || []).map(Number).filter((n) => n >= 1 && n <= TOTAL));
+        next.es = normalizeSet(data.es || []);
+        next.jp = normalizeSet(data.jp || []);
         if (typeof data.owner === 'string' && data.owner.trim()) next.owner = data.owner.trim().slice(0, 40);
         if (data.edition === 'planeta' || data.edition === 'ivrea') next.edition = data.edition;
         clearHash();
@@ -592,16 +640,16 @@
       const langBtn = e.target.closest('[data-toggle]');
       if (langBtn) {
         if (!requireOwner()) return;
-        const n = Number(langBtn.dataset.n);
+        const key = normalizeKey(langBtn.dataset.n);
         const lang = langBtn.dataset.toggle;
         const set = getState()[lang];
-        if (set.has(n)) set.delete(n); else set.add(n);
+        if (set.has(key)) set.delete(key); else set.add(key);
         saveLocal();
         renderAll();
         return;
       }
       const buyBtn = e.target.closest('[data-buy]');
-      if (buyBtn) openBuyDialog(Number(buyBtn.dataset.buy));
+      if (buyBtn) openBuyDialog(normalizeKey(buyBtn.dataset.buy));
     });
 
     $('#searchInput').addEventListener('input', (e) => { filters.q = e.target.value; renderCatalog(); });
@@ -683,7 +731,10 @@
     $('#copySearchTerm').addEventListener('click', () => {
       if (!activeBuyVolume) return;
       const editionName = getState().edition === 'ivrea' ? 'Ivrea' : 'Planeta Cómic';
-      copyText(`One Piece tomo ${activeBuyVolume.n} español ${editionName}`, 'Texto copiado');
+      const term = activeBuyVolume.extra
+        ? 'Wanted! Eiichiro Oda Short Stories Collection español Ivrea'
+        : `One Piece tomo ${activeBuyVolume.n} español ${editionName}`;
+      copyText(term, 'Texto copiado');
     });
     $('#exportJson').addEventListener('click', exportJson);
     $('#importJsonTrigger').addEventListener('click', () => {

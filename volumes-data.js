@@ -1,3 +1,7 @@
+window.ONE_PIECE_EXTRA = {
+  id: "W", title: "Wanted! · Eiichiro Oda's Short Stories Collection", arc: "Wanted! · Relatos cortos", jpDate: "1998-11-04", cover: "covers/wanted.webp"
+};
+
 window.ONE_PIECE_VOLUMES = [
   { n: 1, title: "Romance Dawn: Amanecer de una aventura", arc: "Saga del East Blue", jpDate: "1997-12-24", cover: "covers/vol-001.webp" },
   { n: 2, title: "Contra los piratas de Buggy", arc: "Saga del East Blue", jpDate: "1998-04-03", cover: "covers/vol-002.webp" },

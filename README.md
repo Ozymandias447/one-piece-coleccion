@@ -10,6 +10,8 @@ Página web personal para llevar el registro de los mangas de **One Piece** en e
    - *Me faltan + Español* → los tomos que te faltan en español, aunque tengas la edición japonesa. ideal para regalos.
    - *Tengo + Español* → solo los que tenés en español.
 4. Tocá **¿Dónde comprar?** en cualquier tomo para ver enlaces de búsqueda directa (Crisol, La Comiquería / Ivrea, Mercado Libre, Amazon, CDJapan…).
+5. En el buscador podés escribir directamente el **número de tomo** (por ejemplo `50`, `tomo 50` o `#50`) para ir al tomo exacto, o buscar por título / arco / `wanted`.
+6. También está incluido **Wanted! · Eiichiro Oda's Short Stories Collection** como tomo especial al final del catálogo, con su portada, botones **ES / JP** y enlaces de compra propios.
 
 ## Compartir con amigos y guardar tu colección
 
@@ -23,7 +25,7 @@ Página web personal para llevar el registro de los mangas de **One Piece** en e
 
 ## Datos y actualizaciones
 
-- Catálogo: **116 tomos** publicados en Japón a diciembre de 2026 (tomo 116: 4 de diciembre de 2026).
+- Catálogo: **116 tomos** publicados en Japón a diciembre de 2026 (tomo 116: 4 de diciembre de 2026) **+ Wanted!** (recopilatorio de relatos cortos, 1998; `window.ONE_PIECE_EXTRA`).
 - Edición española: **Ivrea** (Perú / Argentina / Chile) hasta el tomo **111**; **Planeta Cómic** (España) hasta el **113**. Podés cambiar entre ambas en *Compartir / Ajustes*.
 - Títulos, arcos y fechas viven en `volumes-data.js` (`window.ONE_PIECE_VOLUMES`). Para actualizar cuando salga un tomo nuevo: agregá la entrada en ese archivo y subí `TOTAL` en `app.js`.
 - Los enlaces de tiendas son búsquedas del tomo exacto; precios y stock cambian en cada tienda.
@@ -35,5 +37,5 @@ Página web personal para llevar el registro de los mangas de **One Piece** en e
 | `index.html` | Estructura, filtros, diálogos y sección de tiendas |
 | `styles.css` | Diseño minimalista responsive + tema claro/oscuro |
 | `volumes-data.js` | Datos de los tomos (número, título, arco, fecha JP y portada) |
-| `covers/` | Portadas de los 116 tomos (`vol-001.webp` … `vol-116.webp`) |
+| `covers/` | Portadas de los 116 tomos (`vol-001.webp` … `vol-116.webp`) y `wanted.webp` |
 | `app.js` | Estado, filtros, persistencia, PIN de dueño, enlace compartido y tiendas |
