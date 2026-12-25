@@ -5,6 +5,9 @@
   const ES_MAX = { ivrea: 111, planeta: 113 };
   const STORAGE_KEY = 'op_coleccion_v1';
   const THEME_KEY = 'op_tema_v1';
+  const PIN_KEY = 'op_pin_v1';
+  const UNLOCK_KEY = 'op_desbloqueado_v1';
+  const PIN_SALT = 'op-coleccion-pin-v1';
   const SHARE_VERSION = 1;
 
   const SAGA_COLORS = [
@@ -38,6 +41,7 @@
       title: found?.title || '',
       arc: found?.arc || fallbackArc,
       jpDate: found?.jpDate || '',
+      cover: found?.cover || `covers/vol-${String(n).padStart(3, '0')}.webp`,
     };
   });
 
@@ -168,6 +172,50 @@
     sharedState = null;
   }
 
+  /* ---------- Solo el dueño puede actualizar la colección ---------- */
+  function readStore(key, scoped = false) {
+    try { return (scoped ? sessionStorage : localStorage).getItem(key); } catch { return null; }
+  }
+  function writeStore(key, value, scoped = false) {
+    try { (scoped ? sessionStorage : localStorage).setItem(key, value); return true; } catch { return false; }
+  }
+  function removeStore(key, scoped = false) {
+    try { (scoped ? sessionStorage : localStorage).removeItem(key); } catch { /* ignore */ }
+  }
+
+  async function hashPin(pin) {
+    const data = new TextEncoder().encode(`${PIN_SALT}:${pin}`);
+    if (globalThis.crypto?.subtle) {
+      const digest = await crypto.subtle.digest('SHA-256', data);
+      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    // Respaldo para contextos sin crypto.subtle (p. ej. abrir el archivo directo)
+    let h = 2166136261;
+    for (const b of data) { h ^= b; h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  }
+
+  const hasPin = () => !!readStore(PIN_KEY);
+  const isUnlocked = () => !hasPin() || readStore(UNLOCK_KEY, true) === readStore(PIN_KEY);
+  const canEdit = () => !isReadOnly() && isUnlocked();
+
+  let pinResume = null;
+
+  function openPinDialog(resumeAction = null) {
+    $('#pinError').textContent = '';
+    $('#pinUnlockInput').value = '';
+    pinResume = resumeAction;
+    $('#pinDialog').showModal();
+    $('#pinUnlockInput').focus();
+  }
+
+  function requireOwner(action) {
+    if (canEdit()) return true;
+    if (isReadOnly()) { toast('Esta colección es de solo lectura'); return false; }
+    openPinDialog(action);
+    return false;
+  }
+
   /* ---------- UI de filtros ---------- */
   const filters = { status: 'all', lang: 'any', q: '', showUnreleased: false, sort: 'asc' };
 
@@ -236,6 +284,23 @@
       banner.hidden = true;
     }
 
+    const pinLocked = hasPin() && !isUnlocked() && !sharedState;
+    $('#pinBanner').hidden = !pinLocked;
+    const status = $('#editStatus');
+    if (sharedState) {
+      status.textContent = 'Colección compartida · solo lectura: solo su dueño puede actualizarla';
+      status.classList.remove('is-locked');
+    } else if (hasPin() && !isUnlocked()) {
+      status.textContent = 'Edición protegida con PIN · solo vos podés actualizarla';
+      status.classList.add('is-locked');
+    } else if (hasPin()) {
+      status.textContent = 'Solo vos podés actualizarla · desbloqueado en esta sesión';
+      status.classList.remove('is-locked');
+    } else {
+      status.textContent = 'Solo vos podés actualizarla desde este navegador';
+      status.classList.remove('is-locked');
+    }
+
     const countEs = state.es.size;
     const countJp = state.jp.size;
     const jpOnly = volumes.filter((v) => !state.es.has(v.n) && state.jp.has(v.n)).length;
@@ -263,7 +328,7 @@
     const hasJp = state.jp.has(v.n);
     const owned = hasEs || hasJp;
     const unpublished = v.n > esMax();
-    const readOnly = isReadOnly();
+    const editable = canEdit();
     const num = String(v.n).padStart(2, '0');
     const title = v.title || `Tomo ${v.n}`;
     const color = sagaColor(v.arc);
@@ -272,7 +337,8 @@
     card.className = `vol-card${owned ? ' is-owned' : ''}`;
     card.style.setProperty('--saga', color);
     card.innerHTML = `
-      <div class="vol-cover">
+      <div class="vol-cover has-cover">
+        <img class="vol-cover-img" src="${esc(v.cover)}" alt="Portada del tomo ${v.n}" loading="lazy" decoding="async">
         <span class="vol-index">VOL.</span>
         <span class="vol-num">${num}</span>
         <span class="vol-arc" title="${esc(v.arc)}">${esc(v.arc)}</span>
@@ -281,16 +347,21 @@
       <div class="vol-body">
         <h3 class="vol-title" title="${esc(title)}">${esc(title)}</h3>
         <div class="vol-actions">
-          <button type="button" class="lang-btn" data-toggle="es" data-n="${v.n}" aria-pressed="${hasEs}" ${readOnly ? 'disabled' : ''} aria-label="${esc(`Tomo ${v.n} en español: ${hasEs ? 'lo tenés' : 'no lo tenés'}. Pulsá para cambiar.`)}">
+          <button type="button" class="lang-btn" data-toggle="es" data-n="${v.n}" aria-pressed="${hasEs}" ${editable ? '' : 'aria-disabled="true"'} aria-label="${esc(`Tomo ${v.n} en español: ${hasEs ? 'lo tenés' : 'no lo tenés'}. Pulsá para cambiar.`)}">
             <span class="tick" aria-hidden="true">${hasEs ? '✓' : ''}</span><span class="lang-code">ES</span>
           </button>
-          <button type="button" class="lang-btn" data-toggle="jp" data-n="${v.n}" aria-pressed="${hasJp}" ${readOnly ? 'disabled' : ''} aria-label="${esc(`Tomo ${v.n} en japonés: ${hasJp ? 'lo tenés' : 'no lo tenés'}. Pulsá para cambiar.`)}">
+          <button type="button" class="lang-btn" data-toggle="jp" data-n="${v.n}" aria-pressed="${hasJp}" ${editable ? '' : 'aria-disabled="true"'} aria-label="${esc(`Tomo ${v.n} en japonés: ${hasJp ? 'lo tenés' : 'no lo tenés'}. Pulsá para cambiar.`)}">
             <span class="tick" aria-hidden="true">${hasJp ? '✓' : ''}</span><span class="lang-code">JP</span>
           </button>
         </div>
         ${unpublished && !filters.showUnreleased && filters.lang === 'es' ? '<p class="vol-notice">Aún no editado en ES</p>' : ''}
         <button type="button" class="buy-link" data-buy="${v.n}">${owned ? 'Ver tiendas ↗' : '¿Dónde comprar? ↗'}</button>
       </div>`;
+    const img = card.querySelector('.vol-cover-img');
+    img.addEventListener('error', () => {
+      card.querySelector('.vol-cover').classList.remove('has-cover');
+      img.remove();
+    }, { once: true });
     return card;
   }
 
@@ -419,9 +490,13 @@
     const state = getState();
     $('#ownerInput').value = sharedState ? '' : state.owner;
     $('#ownerInput').placeholder = state.owner;
-    $('#ownerInput').disabled = isReadOnly();
+    $('#ownerInput').disabled = isReadOnly() || !isUnlocked();
     $('#editionSelect').value = state.edition;
-    $('#editionSelect').disabled = isReadOnly();
+    $('#editionSelect').disabled = isReadOnly() || !isUnlocked();
+    $('#ownerPinInput').value = '';
+    $('#ownerPinInput').disabled = isReadOnly() || !isUnlocked();
+    $('#savePin').disabled = isReadOnly() || !isUnlocked();
+    $('#pinActions').hidden = isReadOnly() || !hasPin();
     $('#shareLink').value = buildShareUrl();
     $('#shareDialog').showModal();
   }
@@ -516,7 +591,7 @@
     $('#grid').addEventListener('click', (e) => {
       const langBtn = e.target.closest('[data-toggle]');
       if (langBtn) {
-        if (isReadOnly()) return;
+        if (!requireOwner()) return;
         const n = Number(langBtn.dataset.n);
         const lang = langBtn.dataset.toggle;
         const set = getState()[lang];
@@ -588,7 +663,7 @@
     $$('.close-dialog').forEach((btn) => btn.addEventListener('click', () => $('#' + btn.dataset.close).close()));
 
     $('#ownerInput').addEventListener('input', (e) => {
-      if (isReadOnly()) return;
+      if (!canEdit()) return;
       localState.owner = e.target.value.trim().slice(0, 40) || 'Mi colección';
       saveLocal();
       renderHeader();
@@ -596,7 +671,7 @@
       $('#shareLink').value = buildShareUrl();
     });
     $('#editionSelect').addEventListener('change', (e) => {
-      if (isReadOnly()) return;
+      if (!canEdit()) return;
       localState.edition = e.target.value;
       saveLocal();
       renderAll();
@@ -611,12 +686,17 @@
       copyText(`One Piece tomo ${activeBuyVolume.n} español ${editionName}`, 'Texto copiado');
     });
     $('#exportJson').addEventListener('click', exportJson);
-    $('#importJsonTrigger').addEventListener('click', () => $('#importJsonInput').click());
+    $('#importJsonTrigger').addEventListener('click', () => {
+      if (canEdit()) $('#importJsonInput').click();
+      else requireOwner(() => $('#importJsonInput').click());
+    });
     $('#importJsonInput').addEventListener('change', (e) => {
+      if (!canEdit()) { e.target.value = ''; return; }
       if (e.target.files[0]) importJson(e.target.files[0]);
       e.target.value = '';
     });
     $('#resetCollection').addEventListener('click', () => {
+      if (!requireOwner('reset')) return;
       if (!confirm('¿Borrar todos los tomos marcados? Esta acción no se puede deshacer (podés exportar una copia antes).')) return;
       clearHash();
       localState = emptyState();
@@ -628,11 +708,68 @@
 
     $('#adoptShared').addEventListener('click', () => {
       if (!sharedState) return;
+      if (!requireOwner('adopt')) return;
       localState = { ...sharedState, es: new Set(sharedState.es), jp: new Set(sharedState.jp) };
       saveLocal();
       clearHash();
       renderAll();
       toast('Ahora es tu colección y podés editarla');
+    });
+
+    $('#unlockOpen').addEventListener('click', () => openPinDialog());
+
+    $('#pinForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const pin = $('#pinUnlockInput').value.trim();
+      if (!pin) return;
+      const expected = readStore(PIN_KEY);
+      const got = await hashPin(pin);
+      if (got !== expected) {
+        $('#pinError').textContent = 'PIN incorrecto. Probá de nuevo.';
+        $('#pinUnlockInput').value = '';
+        $('#pinUnlockInput').focus();
+        return;
+      }
+      writeStore(UNLOCK_KEY, got, true);
+      $('#pinDialog').close();
+      renderAll();
+      const resume = pinResume;
+      pinResume = null;
+      if (typeof resume === 'function') resume();
+      toast('Desbloqueado · podés actualizar tu colección');
+    });
+
+    $('#savePin').addEventListener('click', async () => {
+      if (!requireOwner('savePin')) return;
+      const pin = $('#ownerPinInput').value.trim();
+      if (pin.length < 4 || pin.length > 12) {
+        toast('Elegí un PIN de 4 a 12 caracteres');
+        return;
+      }
+      const hash = await hashPin(pin);
+      writeStore(PIN_KEY, hash);
+      writeStore(UNLOCK_KEY, hash, true);
+      $('#ownerPinInput').value = '';
+      renderAll();
+      $('#shareDialog').close();
+      toast('PIN guardado · ahora solo vos podés editar desde este navegador');
+    });
+
+    $('#lockNow').addEventListener('click', () => {
+      removeStore(UNLOCK_KEY, true);
+      $('#shareDialog').close();
+      renderAll();
+      toast('Edición bloqueada');
+    });
+
+    $('#removePin').addEventListener('click', () => {
+      if (!requireOwner('removePin')) return;
+      if (!confirm('¿Quitar el PIN de dueño? Cualquier persona que use este navegador podría marcar tomos.')) return;
+      removeStore(PIN_KEY);
+      removeStore(UNLOCK_KEY, true);
+      $('#shareDialog').close();
+      renderAll();
+      toast('PIN quitado');
     });
     $('#dismissShared').addEventListener('click', () => {
       clearHash();

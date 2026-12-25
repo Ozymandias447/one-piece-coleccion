@@ -51,6 +51,7 @@
   <section class="hero" aria-labelledby="heroTitle">
     <div class="hero-inner">
       <p class="eyebrow">Grand Line · Edición <span id="editionLabel">Ivrea</span></p>
+      <p class="edit-status" id="editStatus"></p>
       <h1 id="heroTitle">Colección de <span id="ownerNameDisplay">Luffy</span></h1>
       <p class="hero-sub">Todos los tomos publicados, marcá los que tenés en español o japonés y dejá claro cuáles te faltan para regalos.</p>
 
@@ -82,6 +83,13 @@
       </div>
     </div>
   </section>
+
+  <div id="pinBanner" class="pin-banner" hidden>
+    <div class="pin-banner-inner">
+      <span>La edición está protegida con PIN. Solo vos podés marcar los tomos que tenés.</span>
+      <button type="button" id="unlockOpen" class="btn btn-small btn-primary">Ingresar PIN</button>
+    </div>
+  </div>
 
   <section class="controls" aria-label="Filtros del catálogo">
     <div class="controls-inner">
@@ -199,12 +207,44 @@
       <p class="field-help">El estado de tu colección va dentro del enlace, así que tus amigos ven exactamente qué te falta sin necesidad de servidor. Si luego actualizás tomos, generá y mandá el enlace nuevo.</p>
     </div>
 
+    <div class="settings-block">
+      <label for="ownerPinInput">PIN de dueño (opcional)</label>
+      <div class="share-row">
+        <input type="password" id="ownerPinInput" inputmode="numeric" autocomplete="new-password" maxlength="12" placeholder="Elegí un PIN de 4 a 12 caracteres">
+        <button type="button" id="savePin" class="btn btn-secondary">Guardar PIN</button>
+      </div>
+      <p class="field-help" id="pinHelp">Solo vos podés actualizar la colección desde tu navegador. El enlace que compartís nunca incluye el PIN: tus amigos ven qué te falta en solo lectura y no pueden cambiar nada. Con PIN, además, nadie que use tu equipo puede marcar tomos sin desbloquearlo.</p>
+      <div class="settings-actions" id="pinActions" hidden>
+        <button type="button" id="lockNow" class="btn btn-secondary">Bloquear edición ahora</button>
+        <button type="button" id="removePin" class="btn btn-danger-ghost">Quitar PIN</button>
+      </div>
+    </div>
+
     <div class="settings-block settings-actions">
       <button type="button" id="exportJson" class="btn btn-secondary">Descargar copia (.json)</button>
       <button type="button" id="importJsonTrigger" class="btn btn-secondary">Importar copia</button>
       <input type="file" id="importJsonInput" accept="application/json,.json" hidden>
       <button type="button" id="resetCollection" class="btn btn-danger-ghost">Borrar mi colección</button>
     </div>
+  </dialog>
+
+  <dialog id="pinDialog" class="modal modal-small" aria-labelledby="pinDialogTitle">
+    <div class="modal-head">
+      <div>
+        <p class="eyebrow">Solo el dueño</p>
+        <h2 id="pinDialogTitle">Ingresá tu PIN</h2>
+      </div>
+      <button type="button" class="icon-btn close-dialog" data-close="pinDialog" aria-label="Cerrar">✕</button>
+    </div>
+    <p class="modal-meta">La edición de esta colección está protegida. Ingresá el PIN para marcar o desmarcar tomos.</p>
+    <form id="pinForm">
+      <input type="password" id="pinUnlockInput" class="pin-input" inputmode="numeric" autocomplete="current-password" maxlength="12" placeholder="Tu PIN" aria-label="PIN de dueño">
+      <p class="field-help pin-error" id="pinError" role="alert"></p>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close="pinDialog">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Desbloquear</button>
+      </div>
+    </form>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
