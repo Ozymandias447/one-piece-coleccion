@@ -1,0 +1,660 @@
+(() => {
+  'use strict';
+
+  const TOTAL = 116;          // Tomos publicados en Japón (dic. 2026, tomo 116: 4 dic 2026)
+  const ES_MAX = { ivrea: 111, planeta: 113 };
+  const STORAGE_KEY = 'op_coleccion_v1';
+  const THEME_KEY = 'op_tema_v1';
+  const SHARE_VERSION = 1;
+
+  const SAGA_COLORS = [
+    [21, 'East Blue', '#4f83a3'],
+    [35, 'Arabasta', '#d99b52'],
+    [44, 'Skypiea', '#6fa39a'],
+    [61, 'Water Seven', '#6d7fa8'],
+    [66, 'Thriller Bark', '#8a6fa3'],
+    [73, 'Marine Ford', '#c46b62'],
+    [82, 'Hombres-Pez', '#5d9bb5'],
+    [97, 'Dressrosa', '#d48c5b'],
+    [101, 'Whole Cake Island', '#c48ca8'],
+    [108, 'Wano', '#a96b6b'],
+    [116, 'Saga Final', '#88a06b'],
+  ];
+
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+  const esc = (str) => String(str ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+
+  /* ---------- Datos de tomos ---------- */
+  const rawVolumes = Array.isArray(window.ONE_PIECE_VOLUMES) ? window.ONE_PIECE_VOLUMES : [];
+  const volumes = Array.from({ length: TOTAL }, (_, i) => {
+    const n = i + 1;
+    const found = rawVolumes.find((v) => Number(v.n) === n);
+    const fallbackArc = SAGA_COLORS.find(([max]) => n <= max)?.[1] || 'One Piece';
+    return {
+      n,
+      title: found?.title || '',
+      arc: found?.arc || fallbackArc,
+      jpDate: found?.jpDate || '',
+    };
+  });
+
+  function sagaColor(arc) {
+    const text = String(arc || '').toLowerCase();
+    const match = SAGA_COLORS.find(([, name]) => text.includes(name.toLowerCase()));
+    return match ? match[2] : '#c89a45';
+  }
+
+  /* ---------- Estado ---------- */
+  const emptyState = () => ({
+    es: new Set(),
+    jp: new Set(),
+    owner: 'Luffy',
+    edition: 'ivrea',
+  });
+
+  let localState = emptyState();
+  let sharedState = null;
+  let storageOk = true;
+
+  function getState() { return sharedState || localState; }
+  const isReadOnly = () => sharedState !== null;
+  const esMax = () => ES_MAX[getState().edition] || ES_MAX.ivrea;
+
+  function loadLocal() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return;
+      localState.es = new Set((Array.isArray(parsed.es) ? parsed.es : []).map(Number).filter((n) => n >= 1 && n <= TOTAL));
+      localState.jp = new Set((Array.isArray(parsed.jp) ? parsed.jp : []).map(Number).filter((n) => n >= 1 && n <= TOTAL));
+      if (typeof parsed.owner === 'string' && parsed.owner.trim()) localState.owner = parsed.owner.trim().slice(0, 40);
+      if (parsed.edition === 'planeta' || parsed.edition === 'ivrea') localState.edition = parsed.edition;
+    } catch (err) {
+      storageOk = false;
+      console.warn('No se pudo leer la colección guardada:', err);
+    }
+  }
+
+  function saveLocal() {
+    if (!storageOk) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        es: [...localState.es].sort((a, b) => a - b),
+        jp: [...localState.jp].sort((a, b) => a - b),
+        owner: localState.owner,
+        edition: localState.edition,
+      }));
+    } catch (err) {
+      storageOk = false;
+      toast('No se pudo guardar en este navegador; hacé una copia JSON desde Ajustes.');
+    }
+  }
+
+  /* ---------- Enlace compartido (todo dentro del hash, sin servidor) ---------- */
+  function bytesToBase64Url(bytes) {
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function base64UrlToBytes(str) {
+    const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (str.length % 4)) % 4);
+    const bin = atob(padded);
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  }
+
+  function encodeState(state) {
+    const nameBytes = new TextEncoder().encode(state.owner.slice(0, 40));
+    const bitBytes = Math.ceil(TOTAL / 8);
+    const out = new Uint8Array(3 + nameBytes.length + bitBytes * 2);
+    out[0] = SHARE_VERSION;
+    out[1] = state.edition === 'planeta' ? 1 : 0;
+    out[2] = nameBytes.length;
+    out.set(nameBytes, 3);
+    let offset = 3 + nameBytes.length;
+    for (const set of [state.es, state.jp]) {
+      for (const n of set) {
+        const idx = n - 1;
+        out[offset + (idx >> 3)] |= 1 << (idx & 7);
+      }
+      offset += bitBytes;
+    }
+    return bytesToBase64Url(out);
+  }
+
+  function decodeState(code) {
+    const bytes = base64UrlToBytes(code);
+    if (bytes.length < 5 || bytes[0] !== SHARE_VERSION) return null;
+    const nameLen = bytes[2];
+    const bitBytes = Math.ceil(TOTAL / 8);
+    if (bytes.length !== 3 + nameLen + bitBytes * 2) return null;
+    const owner = new TextDecoder().decode(bytes.subarray(3, 3 + nameLen)).slice(0, 40);
+    const state = emptyState();
+    state.owner = owner || 'Alguien';
+    state.edition = bytes[1] === 1 ? 'planeta' : 'ivrea';
+    let offset = 3 + nameLen;
+    for (const key of ['es', 'jp']) {
+      for (let n = 1; n <= TOTAL; n++) {
+        const idx = n - 1;
+        if (bytes[offset + (idx >> 3)] & (1 << (idx & 7))) state[key].add(n);
+      }
+      offset += bitBytes;
+    }
+    return state;
+  }
+
+  function readHash() {
+    const match = location.hash.match(/^#c=([A-Za-z0-9_-]+)$/);
+    if (!match) return null;
+    try { return decodeState(match[1]); } catch { return null; }
+  }
+
+  function buildShareUrl() {
+    const base = location.href.split('#')[0];
+    return `${base}#c=${encodeState(getState())}`;
+  }
+
+  function syncSharedFromHash() {
+    sharedState = readHash();
+    renderAll();
+  }
+
+  function clearHash() {
+    history.replaceState(null, '', location.pathname + location.search);
+    sharedState = null;
+  }
+
+  /* ---------- UI de filtros ---------- */
+  const filters = { status: 'all', lang: 'any', q: '', showUnreleased: false, sort: 'asc' };
+
+  function visibleVolumes() {
+    const state = getState();
+    const limit = esMax();
+    const q = filters.q.trim().toLowerCase();
+    let list = volumes.filter((v) => {
+      const hasEs = state.es.has(v.n);
+      const hasJp = state.jp.has(v.n);
+      const ownsAny = hasEs || hasJp;
+
+      if (filters.lang === 'es' && !filters.showUnreleased && v.n > limit) return false;
+
+      if (filters.status === 'owned') {
+        if (filters.lang === 'es' && !hasEs) return false;
+        if (filters.lang === 'jp' && !hasJp) return false;
+        if (filters.lang === 'any' && !ownsAny) return false;
+      } else if (filters.status === 'missing') {
+        if (filters.lang === 'es' && hasEs) return false;
+        if (filters.lang === 'jp' && hasJp) return false;
+        if (filters.lang === 'any' && ownsAny) return false;
+      }
+
+      if (q) {
+        const num = String(v.n);
+        const hay = `${num} tomo ${num} ${v.title} ${v.arc}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (filters.sort === 'desc') list = list.reverse();
+    return list;
+  }
+
+  function filterHintText() {
+    const parts = [];
+    const limit = esMax();
+    const editionName = getState().edition === 'ivrea' ? 'Ivrea' : 'Planeta Cómic';
+    if (filters.status === 'owned' && filters.lang === 'any') parts.push('Tomos que tenés en cualquier idioma');
+    if (filters.status === 'missing' && filters.lang === 'any') parts.push('Tomos que no tenés en ningún idioma (ideales para regalar)');
+    if (filters.status === 'owned' && filters.lang === 'es') parts.push('Tomos que tenés en español');
+    if (filters.status === 'missing' && filters.lang === 'es') parts.push(`Tomos que te faltan en español (aunque tengas la edición japonesa) · edición ${editionName}, publicados hasta el nº ${limit}`);
+    if (filters.status === 'owned' && filters.lang === 'jp') parts.push('Tomos que tenés en edición japonesa');
+    if (filters.status === 'missing' && filters.lang === 'jp') parts.push('Tomos que te faltan en edición japonesa');
+    if (filters.status === 'all' && filters.lang === 'es') parts.push(`Tomos publicados en español (${editionName}, hasta el nº ${limit})`);
+    if (filters.status === 'all' && filters.lang === 'jp') parts.push('Todos los tomos publicados en Japón');
+    if (filters.status === 'all' && filters.lang === 'any') parts.push('Todos los tomos publicados hasta hoy');
+    if (filters.showUnreleased && filters.lang === 'es') parts.push('Incluyendo tomos aún sin editar en español');
+    return parts.join(' · ');
+  }
+
+  /* ---------- Render ---------- */
+  function renderHeader() {
+    const state = getState();
+    $('#ownerNameDisplay').textContent = state.owner;
+    $('#footerOwner').textContent = state.owner;
+    $('#editionLabel').textContent = state.edition === 'ivrea' ? 'Ivrea' : 'Planeta Cómic';
+    document.title = `One Piece · Colección de ${state.owner}`;
+
+    const banner = $('#sharedBanner');
+    if (sharedState) {
+      banner.hidden = false;
+      $('#sharedBannerText').textContent = `Estás viendo la colección de ${sharedState.owner} (solo lectura).`;
+    } else {
+      banner.hidden = true;
+    }
+
+    const countEs = state.es.size;
+    const countJp = state.jp.size;
+    const jpOnly = volumes.filter((v) => !state.es.has(v.n) && state.jp.has(v.n)).length;
+    const owned = volumes.filter((v) => state.es.has(v.n) || state.jp.has(v.n)).length;
+    const missing = TOTAL - owned;
+
+    $('#statOwned').textContent = owned;
+    $('#statMissing').textContent = missing;
+    $('#statEs').textContent = countEs;
+    $('#statJp').textContent = countJp;
+
+    const esPct = (countEs / TOTAL) * 100;
+    const jpOnlyPct = (jpOnly / TOTAL) * 100;
+    $('#progressEs').style.width = `${esPct}%`;
+    $('#progressJp').style.width = `${jpOnlyPct}%`;
+    const bar = $('#progressBar');
+    bar.setAttribute('aria-valuenow', String(owned));
+    bar.setAttribute('aria-valuemax', String(TOTAL));
+    $('#progressCaption').textContent = `${Math.round((owned / TOTAL) * 100)}% de la colección · ${countEs} en español, ${countJp} en japonés (${jpOnly} solo en japonés) · ${missing} por conseguir`;
+  }
+
+  function renderCard(v) {
+    const state = getState();
+    const hasEs = state.es.has(v.n);
+    const hasJp = state.jp.has(v.n);
+    const owned = hasEs || hasJp;
+    const unpublished = v.n > esMax();
+    const readOnly = isReadOnly();
+    const num = String(v.n).padStart(2, '0');
+    const title = v.title || `Tomo ${v.n}`;
+    const color = sagaColor(v.arc);
+
+    const card = document.createElement('article');
+    card.className = `vol-card${owned ? ' is-owned' : ''}`;
+    card.style.setProperty('--saga', color);
+    card.innerHTML = `
+      <div class="vol-cover">
+        <span class="vol-index">VOL.</span>
+        <span class="vol-num">${num}</span>
+        <span class="vol-arc" title="${esc(v.arc)}">${esc(v.arc)}</span>
+        <span class="vol-check" aria-hidden="true">✓</span>
+      </div>
+      <div class="vol-body">
+        <h3 class="vol-title" title="${esc(title)}">${esc(title)}</h3>
+        <div class="vol-actions">
+          <button type="button" class="lang-btn" data-toggle="es" data-n="${v.n}" aria-pressed="${hasEs}" ${readOnly ? 'disabled' : ''} aria-label="${esc(`Tomo ${v.n} en español: ${hasEs ? 'lo tenés' : 'no lo tenés'}. Pulsá para cambiar.`)}">
+            <span class="tick" aria-hidden="true">${hasEs ? '✓' : ''}</span><span class="lang-code">ES</span>
+          </button>
+          <button type="button" class="lang-btn" data-toggle="jp" data-n="${v.n}" aria-pressed="${hasJp}" ${readOnly ? 'disabled' : ''} aria-label="${esc(`Tomo ${v.n} en japonés: ${hasJp ? 'lo tenés' : 'no lo tenés'}. Pulsá para cambiar.`)}">
+            <span class="tick" aria-hidden="true">${hasJp ? '✓' : ''}</span><span class="lang-code">JP</span>
+          </button>
+        </div>
+        ${unpublished && !filters.showUnreleased && filters.lang === 'es' ? '<p class="vol-notice">Aún no editado en ES</p>' : ''}
+        <button type="button" class="buy-link" data-buy="${v.n}">${owned ? 'Ver tiendas ↗' : '¿Dónde comprar? ↗'}</button>
+      </div>`;
+    return card;
+  }
+
+  function renderCatalog() {
+    const list = visibleVolumes();
+    const grid = $('#grid');
+    grid.replaceChildren(...list.map(renderCard));
+    $('#catalogTitle').textContent = list.length === TOTAL ? `Los ${TOTAL} tomos` : `${list.length} tomos`;
+    $('#catalogCount').textContent = `${list.length} de ${TOTAL} mostrados`;
+    $('#emptyState').hidden = list.length > 0;
+    $('#filterHint').textContent = filterHintText();
+  }
+
+  /* ---------- Tiendas ---------- */
+  function storeDefinitions() {
+    const state = getState();
+    const editionName = state.edition === 'ivrea' ? 'Ivrea' : 'Planeta Cómic';
+    return [
+      {
+        name: 'Crisol', tag: 'Perú · Ivrea',
+        desc: 'Librerías Crisol, recojo en tienda y envíos a todo el Perú.',
+        url: (q) => `https://www.crisol.com.pe/catalogsearch/result/?q=${encodeURIComponent(q)}`,
+      },
+      {
+        name: 'La Comiquería · Ivrea', tag: 'Editorial',
+        desc: 'Tienda oficial de Editorial Ivrea (Argentina, envíos a LatAm).',
+        url: (q) => `https://lacomiqueria.com.ar/?s=${encodeURIComponent(q)}`,
+      },
+      {
+        name: 'Ivrea Argentina', tag: 'Catálogo',
+        desc: 'Buscador del sitio de Ivrea para consultar disponibilidad.',
+        url: (q) => `https://www.ivrea.com.ar/?s=${encodeURIComponent(q)}`,
+      },
+      {
+        name: 'Planeta Cómic', tag: 'España',
+        desc: 'Edición española de Planeta Cómic, hasta el tomo 113.',
+        url: (q) => `https://www.planetacomic.com/?s=${encodeURIComponent(q)}`,
+      },
+      {
+        name: 'Mercado Libre', tag: 'LatAm',
+        desc: 'Compará vendedores y stock de tomos sueltos o packs.',
+        url: (q) => `https://listado.mercadolibre.com.pe/${encodeURIComponent(q.replace(/ /g, '-'))}`,
+      },
+      {
+        name: 'Amazon', tag: 'Online',
+        desc: 'Búsqueda de edición en español por número de tomo.',
+        url: (q) => `https://www.amazon.com/s?k=${encodeURIComponent(q + ' ' + editionName)}`,
+      },
+      {
+        name: 'Amazon.co.jp', tag: 'Japonés',
+        desc: 'Edición original japonesa (Jump Comics / Shueisha).',
+        url: (q) => `https://www.amazon.co.jp/s?k=${encodeURIComponent(`ONE PIECE ${q}`)}`,
+      },
+      {
+        name: 'CDJapan', tag: 'Japonés',
+        desc: 'Importación directa de tomos japoneses.',
+        url: (q) => `https://www.cdjapan.co.jp/searches?q=${encodeURIComponent(`ONE PIECE ${q}`)}`,
+      },
+    ];
+  }
+
+  function focusQuery() {
+    const state = getState();
+    const limit = esMax();
+    const missingEs = volumes.find((v) => v.n <= limit && !state.es.has(v.n));
+    if (missingEs) return `One Piece ${missingEs.n}`;
+    const missingAny = volumes.find((v) => !state.es.has(v.n) && !state.jp.has(v.n));
+    if (missingAny) return `One Piece ${missingAny.n}`;
+    return 'One Piece';
+  }
+
+  function renderStores() {
+    const state = getState();
+    const query = focusQuery();
+    const grid = $('#storeGrid');
+    grid.innerHTML = storeDefinitions().map((s) => `
+      <a class="store-card" href="${esc(s.url(query))}" target="_blank" rel="noopener noreferrer">
+        <span class="store-card-top"><span class="store-name">${esc(s.name)}</span><span class="store-tag">${esc(s.tag)}</span></span>
+        <span class="store-desc">${esc(s.desc)}</span>
+        <span class="store-arrow">Buscar «${esc(query)}» ↗</span>
+      </a>`).join('');
+    const editionName = state.edition === 'ivrea' ? 'Ivrea' : 'Planeta Cómic';
+    $('#storesNote').textContent = `Referencia (dic. 2026): 116 tomos en Japón · ${ES_MAX[state.edition]} publicados en español por ${editionName} · ${ES_MAX.ivrea} por Ivrea en Perú/Argentina/Chile · 113 por Planeta Cómic en España. Cada tarjeta del catálogo tiene su propio botón «¿Dónde comprar?» con enlaces directos al tomo exacto.`;
+  }
+
+  /* ---------- Modal de compra por tomo ---------- */
+  let activeBuyVolume = null;
+
+  function openBuyDialog(n) {
+    const v = volumes[n - 1];
+    if (!v) return;
+    activeBuyVolume = v;
+    const state = getState();
+    const limit = esMax();
+    const hasEs = state.es.has(n);
+    const hasJp = state.jp.has(n);
+
+    $('#buyDialogArc').textContent = v.arc;
+    $('#buyDialogTitle').textContent = `Tomo ${n} · ${v.title || 'One Piece'}`;
+    const statusBits = [];
+    statusBits.push(hasEs ? '✓ Tenés en español' : 'Falta en español');
+    statusBits.push(hasJp ? '✓ Tenés en japonés' : 'Falta en japonés');
+    if (n > limit) statusBits.push(`Aún no publicado en español (${state.edition === 'ivrea' ? 'Ivrea' : 'Planeta'})`);
+    if (v.jpDate) statusBits.push(`Japón: ${v.jpDate}`);
+    $('#buyDialogMeta').textContent = statusBits.join(' · ');
+
+    const qEs = `One Piece ${n}`;
+    const qJp = `ONE PIECE ${n}`;
+    const esStores = storeDefinitions().filter((s) => s.tag !== 'Japonés');
+    const jpStores = storeDefinitions().filter((s) => s.tag === 'Japonés');
+    const linkRow = (s, q) => `
+      <a class="buy-store" href="${esc(s.url(q))}" target="_blank" rel="noopener noreferrer">
+        <span>${esc(s.name)}</span><span>${esc(s.tag)} ↗</span>
+      </a>`;
+
+    $('#buyDialogLinks').innerHTML = `
+      <p class="buy-group-label">Edición en español</p>
+      ${esStores.map((s) => linkRow(s, qEs)).join('')}
+      <p class="buy-group-label">Edición japonesa (original)</p>
+      ${jpStores.map((s) => linkRow(s, qJp)).join('')}`;
+    $('#buyDialog').showModal();
+  }
+
+  /* ---------- Ajustes / compartir ---------- */
+  function openShareDialog() {
+    const state = getState();
+    $('#ownerInput').value = sharedState ? '' : state.owner;
+    $('#ownerInput').placeholder = state.owner;
+    $('#ownerInput').disabled = isReadOnly();
+    $('#editionSelect').value = state.edition;
+    $('#editionSelect').disabled = isReadOnly();
+    $('#shareLink').value = buildShareUrl();
+    $('#shareDialog').showModal();
+  }
+
+  function exportJson() {
+    const state = getState();
+    const blob = new Blob([JSON.stringify({
+      app: 'one-piece-coleccion', version: 1, updated: new Date().toISOString(),
+      owner: state.owner, edition: state.edition,
+      es: [...state.es].sort((a, b) => a - b),
+      jp: [...state.jp].sort((a, b) => a - b),
+    }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `one-piece-coleccion-${state.owner.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'mia'}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Copia descargada');
+  }
+
+  function importJson(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(String(reader.result));
+        if (!data || (!Array.isArray(data.es) && !Array.isArray(data.jp))) throw new Error('Formato no reconocido');
+        const next = emptyState();
+        next.es = new Set((data.es || []).map(Number).filter((n) => n >= 1 && n <= TOTAL));
+        next.jp = new Set((data.jp || []).map(Number).filter((n) => n >= 1 && n <= TOTAL));
+        if (typeof data.owner === 'string' && data.owner.trim()) next.owner = data.owner.trim().slice(0, 40);
+        if (data.edition === 'planeta' || data.edition === 'ivrea') next.edition = data.edition;
+        clearHash();
+        localState = next;
+        saveLocal();
+        renderAll();
+        toast('Colección importada');
+      } catch {
+        toast('El archivo no es una copia válida');
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  /* ---------- Toast ---------- */
+  let toastTimer;
+  function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.classList.add('is-visible');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('is-visible'), 2400);
+  }
+
+  async function copyText(text, okMsg) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(okMsg);
+    } catch {
+      const tmp = document.createElement('textarea');
+      tmp.value = text;
+      tmp.style.position = 'fixed';
+      tmp.style.opacity = '0';
+      document.body.appendChild(tmp);
+      tmp.select();
+      document.execCommand('copy');
+      tmp.remove();
+      toast(okMsg);
+    }
+  }
+
+  /* ---------- Tema ---------- */
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name="theme-color"]').content = theme === 'dark' ? '#141618' : '#f7f5f0';
+  }
+
+  function initTheme() {
+    let stored = null;
+    try { stored = localStorage.getItem(THEME_KEY); } catch { /* ignore */ }
+    applyTheme(stored || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+  }
+
+  /* ---------- Eventos ---------- */
+  function bindEvents() {
+    $('#themeToggle').addEventListener('click', () => {
+      const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      applyTheme(next);
+      try { localStorage.setItem(THEME_KEY, next); } catch { /* ignore */ }
+    });
+
+    $('#grid').addEventListener('click', (e) => {
+      const langBtn = e.target.closest('[data-toggle]');
+      if (langBtn) {
+        if (isReadOnly()) return;
+        const n = Number(langBtn.dataset.n);
+        const lang = langBtn.dataset.toggle;
+        const set = getState()[lang];
+        if (set.has(n)) set.delete(n); else set.add(n);
+        saveLocal();
+        renderAll();
+        return;
+      }
+      const buyBtn = e.target.closest('[data-buy]');
+      if (buyBtn) openBuyDialog(Number(buyBtn.dataset.buy));
+    });
+
+    $('#searchInput').addEventListener('input', (e) => { filters.q = e.target.value; renderCatalog(); });
+
+    $$('[data-status]').forEach((btn) => btn.addEventListener('click', () => {
+      filters.status = btn.dataset.status;
+      $$('[data-status]').forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      renderCatalog();
+    }));
+
+    $$('[data-lang]').forEach((btn) => btn.addEventListener('click', () => {
+      filters.lang = btn.dataset.lang;
+      $$('[data-lang]').forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      renderCatalog();
+    }));
+
+    $('#unreleasedToggle').addEventListener('change', (e) => {
+      filters.showUnreleased = e.target.checked;
+      renderCatalog();
+    });
+    $('#sortSelect').addEventListener('change', (e) => { filters.sort = e.target.value; renderCatalog(); });
+    $('#clearFilters').addEventListener('click', () => {
+      filters.status = 'all'; filters.lang = 'any'; filters.q = ''; filters.showUnreleased = false;
+      $('#searchInput').value = '';
+      $('#unreleasedToggle').checked = false;
+      $$('[data-status], [data-lang]').forEach((b) => {
+        const active = b.dataset.status === 'all' || b.dataset.lang === 'any';
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      renderCatalog();
+    });
+    $('#goMissing').addEventListener('click', () => {
+      filters.status = 'missing';
+      filters.lang = 'es';
+      $$('[data-status]').forEach((b) => {
+        const active = b.dataset.status === 'missing';
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      $$('[data-lang]').forEach((b) => {
+        const active = b.dataset.lang === 'es';
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      renderCatalog();
+      $('#catalog').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    $('#shareOpen').addEventListener('click', openShareDialog);
+    $$('.close-dialog').forEach((btn) => btn.addEventListener('click', () => $('#' + btn.dataset.close).close()));
+
+    $('#ownerInput').addEventListener('input', (e) => {
+      if (isReadOnly()) return;
+      localState.owner = e.target.value.trim().slice(0, 40) || 'Mi colección';
+      saveLocal();
+      renderHeader();
+      renderStores();
+      $('#shareLink').value = buildShareUrl();
+    });
+    $('#editionSelect').addEventListener('change', (e) => {
+      if (isReadOnly()) return;
+      localState.edition = e.target.value;
+      saveLocal();
+      renderAll();
+      $('#shareLink').value = buildShareUrl();
+      toast('Edición actualizada');
+    });
+
+    $('#copyShareLink').addEventListener('click', () => copyText($('#shareLink').value, 'Enlace copiado · mandáselo a tus amigos'));
+    $('#copySearchTerm').addEventListener('click', () => {
+      if (!activeBuyVolume) return;
+      const editionName = getState().edition === 'ivrea' ? 'Ivrea' : 'Planeta Cómic';
+      copyText(`One Piece tomo ${activeBuyVolume.n} español ${editionName}`, 'Texto copiado');
+    });
+    $('#exportJson').addEventListener('click', exportJson);
+    $('#importJsonTrigger').addEventListener('click', () => $('#importJsonInput').click());
+    $('#importJsonInput').addEventListener('change', (e) => {
+      if (e.target.files[0]) importJson(e.target.files[0]);
+      e.target.value = '';
+    });
+    $('#resetCollection').addEventListener('click', () => {
+      if (!confirm('¿Borrar todos los tomos marcados? Esta acción no se puede deshacer (podés exportar una copia antes).')) return;
+      clearHash();
+      localState = emptyState();
+      saveLocal();
+      renderAll();
+      $('#shareDialog').close();
+      toast('Colección reiniciada');
+    });
+
+    $('#adoptShared').addEventListener('click', () => {
+      if (!sharedState) return;
+      localState = { ...sharedState, es: new Set(sharedState.es), jp: new Set(sharedState.jp) };
+      saveLocal();
+      clearHash();
+      renderAll();
+      toast('Ahora es tu colección y podés editarla');
+    });
+    $('#dismissShared').addEventListener('click', () => {
+      clearHash();
+      renderAll();
+    });
+
+    addEventListener('hashchange', syncSharedFromHash);
+
+    // Cerrar modales con Escape ya lo hace <dialog>; clic fuera:
+    $$('dialog.modal').forEach((dlg) => dlg.addEventListener('click', (e) => {
+      if (e.target === dlg) dlg.close();
+    }));
+  }
+
+  function renderAll() {
+    renderHeader();
+    renderCatalog();
+    renderStores();
+  }
+
+  initTheme();
+  loadLocal();
+  bindEvents();
+  syncSharedFromHash();
+})();
