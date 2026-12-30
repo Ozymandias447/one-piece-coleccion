@@ -88,6 +88,7 @@
   let syncInFlight = false;
   let pendingPublish = false;
   const getToken = () => (readStore(TOKEN_KEY) || '').trim();
+  const hasOwnerAccess = () => !!getToken();
 
   function getState() { return sharedState || localState; }
   const isReadOnly = () => sharedState !== null;
@@ -389,7 +390,7 @@
 
   const hasPin = () => !!readStore(PIN_KEY);
   const isUnlocked = () => !hasPin() || readStore(UNLOCK_KEY, true) === readStore(PIN_KEY);
-  const canEdit = () => !isReadOnly() && isUnlocked();
+  const canEdit = () => !isReadOnly() && hasOwnerAccess() && isUnlocked();
 
   let pinResume = null;
 
@@ -404,6 +405,11 @@
   function requireOwner(action) {
     if (canEdit()) return true;
     if (isReadOnly()) { toast('Esta colección es de solo lectura'); return false; }
+    if (!hasOwnerAccess()) {
+      toast('Solo el dueño puede actualizarla · pegá tu token de GitHub en Compartir / Ajustes');
+      openShareDialog();
+      return false;
+    }
     openPinDialog(action);
     return false;
   }
@@ -500,11 +506,15 @@
       banner.hidden = true;
     }
 
-    const pinLocked = hasPin() && !isUnlocked() && !sharedState;
+    const owner = hasOwnerAccess();
+    const pinLocked = owner && hasPin() && !isUnlocked() && !sharedState;
     $('#pinBanner').hidden = !pinLocked;
     const status = $('#editStatus');
     if (sharedState) {
       status.textContent = 'Colección compartida · solo lectura: solo su dueño puede actualizarla';
+      status.classList.remove('is-locked');
+    } else if (!owner) {
+      status.textContent = 'Solo lectura · solo el dueño puede actualizarla';
       status.classList.remove('is-locked');
     } else if (hasPin() && !isUnlocked()) {
       status.textContent = 'Edición protegida con PIN · solo vos podés actualizarla';
@@ -513,7 +523,7 @@
       status.textContent = 'Solo vos podés actualizarla · desbloqueado en esta sesión';
       status.classList.remove('is-locked');
     } else {
-      status.textContent = 'Solo vos podés actualizarla desde este navegador';
+      status.textContent = 'Modo dueño activo · tus cambios se publican para todos';
       status.classList.remove('is-locked');
     }
 
@@ -711,19 +721,20 @@
   function openShareDialog() {
     const state = getState();
     const locked = isReadOnly() || !isUnlocked();
+    const canSetup = !isReadOnly();
     $('#ownerInput').value = sharedState ? '' : state.owner;
     $('#ownerInput').placeholder = state.owner;
-    $('#ownerInput').disabled = locked;
+    $('#ownerInput').disabled = locked || !hasOwnerAccess();
     $('#editionSelect').value = state.edition;
-    $('#editionSelect').disabled = locked;
+    $('#editionSelect').disabled = locked || !hasOwnerAccess();
     $('#ownerPinInput').value = '';
-    $('#ownerPinInput').disabled = locked;
-    $('#savePin').disabled = locked;
-    $('#pinActions').hidden = isReadOnly() || !hasPin();
+    $('#ownerPinInput').disabled = !canSetup || (hasOwnerAccess() && hasPin() && !isUnlocked());
+    $('#savePin').disabled = $('#ownerPinInput').disabled;
+    $('#pinActions').hidden = !hasOwnerAccess() || isReadOnly() || !hasPin();
     $('#githubTokenInput').value = '';
-    $('#githubTokenInput').disabled = locked;
-    $('#tokenForm button[type="submit"]').disabled = locked;
-    $('#tokenActions').hidden = locked || !getToken();
+    $('#githubTokenInput').disabled = !canSetup;
+    $('#tokenForm button[type="submit"]').disabled = !canSetup;
+    $('#tokenActions').hidden = !canSetup || !getToken();
     $('#publishNowSettings').disabled = !getToken();
     $('#shareLink').value = location.href.split('#')[0];
     $('#snapshotLink').value = buildShareUrl();
@@ -734,11 +745,10 @@
   function syncStatusText() {
     if (isReadOnly()) return 'Estás viendo una colección compartida en solo lectura.';
     if (!publishedState) return 'No se pudo leer collection.json; tus cambios quedan solo en este navegador.';
+    if (!getToken()) return 'Solo lectura. Para poder marcar tomos desde esta página y publicar los cambios para todos, guardá acá tu token de GitHub (solo vos).';
     if (syncInFlight) return 'Publicando cambios en GitHub…';
     if (hasUnpublishedChanges()) {
-      return getToken()
-        ? 'Tenés cambios sin publicar. Tocá «Publicar cambios ahora» o esperá un instante para que se suban automáticamente.'
-        : 'Tenés cambios sin publicar: hasta que guardes un token de GitHub, solo se ven en este navegador.';
+      return 'Tenés cambios sin publicar. Tocá «Publicar cambios ahora» o esperá un instante para que se suban automáticamente.';
     }
     return `✓ Colección publicada en ${COLLECTION_FILE} (visible para todos). Última actualización: ${publishedUpdated.replace('T', ' ').slice(0, 16).replace(/\.\d+Z?/, '')} UTC.`;
   }
@@ -921,7 +931,7 @@
 
     $('#tokenForm').addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!requireOwner('saveToken')) return;
+      if (isReadOnly()) { toast('Esta colección es de solo lectura'); return; }
       const token = $('#githubTokenInput').value.trim();
       if (!token) { toast('Pegá tu token de GitHub'); return; }
       writeStore(TOKEN_KEY, token);
@@ -1012,7 +1022,8 @@
     });
 
     $('#savePin').addEventListener('click', async () => {
-      if (!requireOwner('savePin')) return;
+      if (isReadOnly()) { toast('Esta colección es de solo lectura'); return; }
+      if (!hasOwnerAccess()) { toast('Primero guardá tu token de GitHub'); return; }
       const pin = $('#ownerPinInput').value.trim();
       if (pin.length < 4 || pin.length > 12) {
         toast('Elegí un PIN de 4 a 12 caracteres');

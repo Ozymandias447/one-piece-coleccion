@@ -16,8 +16,9 @@ Página web personal para llevar el registro de los mangas de **One Piece** en e
 ## Compartir con amigos y publicar tu colección
 
 - La colección publicada vive en **`collection.json`** dentro del repo y GitHub Pages la sirve junto con la página: **cualquier persona que abra la URL ve tus tomos**, incluso desde otro navegador o dispositivo.
-- Los cambios se guardan al instante en el `localStorage` de tu navegador y, si configuraste un token, **se publican solos en `collection.json`** para que todos los vean sin mandar un enlace nuevo.
-- Para habilitar esa publicación: en **Compartir / Ajustes → Publicar tus cambios en la web**, creá un [token de GitHub](https://github.com/settings/personal-access-tokens/new) solo para `Ozymandias447/one-piece-coleccion` con permiso **Contents: Read and write** y pegalo ahí. Queda guardado solo en tu navegador; nunca viaja en el enlace ni en la copia `.json`. Si no lo configurás, el botón «Publicar ahora» te avisa y los cambios siguen siendo locales hasta publicarlos.
+- La colección publicada vive en **`collection.json`** dentro del repo y GitHub Pages la sirve junto con la página: **cualquier persona que abra la URL ve tus tomos**, incluso desde otro navegador o dispositivo.
+- **Solo el dueño puede editar:** en otro navegador/dispositivo la página se abre en **solo lectura** (no deja marcar tomos). Para editar desde tu navegador, abrí **Compartir / Ajustes → Publicar tus cambios en la web**, creá un [token de GitHub](https://github.com/settings/personal-access-tokens/new) *fine-grained* solo para `Ozymandias447/one-piece-coleccion` con permiso **Contents: Read and write** y pegalo ahí. El token queda guardado solo en ese navegador.
+- Cuando marcás un tomo (con tu token guardado), el cambio se guarda en tu navegador y se **publica automáticamente en `collection.json`** del repo. GitHub Pages lo refleja en la web pública (puede tardar ~1 minuto) y desde ahí lo ve cualquiera. Si no hay token, no se publica.
 - El **enlace principal** (`Compartir / Ajustes → Copiar`) apunta siempre a la colección actualizada. Como opción, hay un **enlace con copia fija** (`#c=...`) para mandar una foto exacta de un momento determinado.
 - También podés **descargar una copia `.json`** e **importarla** en otro navegador o dispositivo.
 
